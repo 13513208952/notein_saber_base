@@ -2125,9 +2125,10 @@ class EditorState extends State<Editor> {
   Future<void> _trashPage(int index) async {
     if (!_canEdit || coreInfo.pages.length <= 1) return;
     final original = coreInfo.pages[index];
-    final archived = EditorCoreInfo(
-      filePath: '${coreInfo.filePath} · 第 ${index + 1} 页',
-    )
+    final base = Editor.isReservedPath(coreInfo.filePath)
+        ? '/${p.posix.basename(coreInfo.filePath).replaceFirst(RegExp('^_+'), '')}'
+        : coreInfo.filePath;
+    final archived = EditorCoreInfo(filePath: '$base · 第 ${index + 1} 页')
       ..backgroundColor = coreInfo.backgroundColor
       ..backgroundPattern = coreInfo.backgroundPattern
       ..lineHeight = coreInfo.lineHeight
