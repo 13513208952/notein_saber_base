@@ -43,7 +43,9 @@ class DynamicMaterialApp extends StatefulHookWidget {
     if (!updateSystem) return;
 
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-      windowManager.setFullScreen(value);
+      // The window_manager plugin only exists in a real desktop embedder.
+      // Widget tests and other embedders report MissingPluginException.
+      windowManager.setFullScreen(value).catchError((Object _) {});
     } else {
       SystemChrome.setEnabledSystemUIMode(
         value ? SystemUiMode.immersive : SystemUiMode.edgeToEdge,

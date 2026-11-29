@@ -191,7 +191,10 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                             child: FocusScope(
                               child: Focus(
                                 focusNode: _focus,
-                                child: _buildPanel(context, dismissLabel),
+                                child: TickerMode(
+                                  enabled: widget.open,
+                                  child: _buildPanel(context, dismissLabel),
+                                ),
                               ),
                             ),
                           ),

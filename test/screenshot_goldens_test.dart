@@ -51,6 +51,19 @@ Future<void> setupDemoFiles() async {
   stows.recentFiles.value = [...demoFiles, ...fillerFiles..sort()];
 }
 
+Future<void> pumpUntilSettled(WidgetTester tester) async {
+  // Home and editor load their files asynchronously; give real IO a chance
+  // between frames before requiring the tree to settle.
+  for (var i = 0; i < 120; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    if (!tester.binding.hasScheduledFrame) return;
+  }
+  await tester.pumpAndSettle();
+}
+
 void main() {
   group('Screenshots:', () {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -203,7 +216,7 @@ void _screenshot({
         }
 
         await tester.loadAssets();
-        await tester.pumpAndSettle();
+        await pumpUntilSettled(tester);
 
         await tester.expectScreenshot(
           device,

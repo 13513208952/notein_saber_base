@@ -52,6 +52,8 @@ class const SyncingButton({super.key}) extends HookWidget {
 
     final percentage = getPercentage();
 
+    final showProgress = stows.loggedIn && (percentage ?? 0) < 1;
+
     return IconButton(
       onPressed: stows.loggedIn
           ? onPressed
@@ -65,12 +67,15 @@ class const SyncingButton({super.key}) extends HookWidget {
         alignment: .center,
         children: [
           Positioned.fill(
-            child: AnimatedOpacity(
-              opacity: (stows.loggedIn && (percentage ?? 0) < 1) ? 1 : 0,
-              duration: const Duration(milliseconds: 200),
-              child: _AnimatedCircularProgressIndicator(
+            child: TickerMode(
+              enabled: showProgress,
+              child: AnimatedOpacity(
+                opacity: showProgress ? 1 : 0,
                 duration: const Duration(milliseconds: 200),
-                percentage: percentage,
+                child: _AnimatedCircularProgressIndicator(
+                  duration: const Duration(milliseconds: 200),
+                  percentage: percentage,
+                ),
               ),
             ),
           ),
