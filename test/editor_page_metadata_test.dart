@@ -1,9 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/editor/page.dart';
+import 'package:saber/data/flavor_config.dart';
+
+import 'utils/test_mock_channel_handlers.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  FlavorConfig.setup();
+  setupMockPathProvider();
 
   test('SBN round trips document tags, creation time and page annotations', () async {
     final note = EditorCoreInfo(filePath: '/Annotated');

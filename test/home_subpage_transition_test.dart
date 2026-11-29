@@ -16,6 +16,7 @@ void main() {
   group('Home subpage transition', () {
     setupMockPathProvider();
     setUp(() async {
+      FlavorConfig.setup();
       await FileManager.init(shouldWatchRootDirectory: false);
       BrowsePage.overrideChildren = DirectoryChildren(const [], const []);
     });

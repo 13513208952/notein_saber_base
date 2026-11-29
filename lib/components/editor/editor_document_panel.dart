@@ -189,8 +189,10 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                               const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
                             },
                             child: FocusScope(
-                              focusNode: _focus,
-                              child: _buildPanel(context, dismissLabel),
+                              child: Focus(
+                                focusNode: _focus,
+                                child: _buildPanel(context, dismissLabel),
+                              ),
                             ),
                           ),
                         ),

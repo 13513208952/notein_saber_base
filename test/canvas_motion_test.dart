@@ -4,9 +4,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:saber/components/canvas/canvas_gesture_detector.dart';
 import 'package:saber/data/editor/page.dart';
+import 'package:saber/data/flavor_config.dart';
 import 'package:saber/data/prefs.dart';
 
 void main() {
+  FlavorConfig.setup();
+
   setUp(() {
     stows.editorFlipPageNumber.value = false;
     stows.editorSinglePageScroll.value = false;
@@ -184,7 +187,7 @@ Future<(CanvasGestureDetectorState, TransformationController)> _mountCanvas(
       ),
     ),
   );
-  return (tester.state(find.byType(CanvasGestureDetector)), controller);
+  return (tester.state<CanvasGestureDetectorState>(find.byType(CanvasGestureDetector)), controller);
 }
 
 Future<TestGesture> _startPan(WidgetTester tester, Offset delta) async {

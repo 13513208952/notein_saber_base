@@ -6,7 +6,7 @@ import 'package:bson/bson.dart';
 import 'package:crypto/crypto.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show Color;
+import 'dart:ui' show Color;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
@@ -25,7 +25,8 @@ class ReferenceNoteStorage {
   );
   static Listenable get changes => _prefs;
   static Future<void> ready() async {
-    if (!_prefs.loaded) await _prefs.waitUntilRead();
+    if (isThisATest || _prefs.loaded) return;
+    await _prefs.waitUntilRead();
   }
 
   static String? _rootPath;

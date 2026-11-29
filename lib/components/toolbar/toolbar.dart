@@ -174,7 +174,10 @@ class _ToolbarState extends State<Toolbar> {
     final brightness = Theme.brightnessOf(context);
     final invert = stows.editorAutoInvert.value && brightness == .dark;
 
-    const isToolbarVertical = false;
+    final isToolbarVertical = switch (stows.editorToolbarAlignment.value) {
+      .left || .right => true,
+      .up || .down => false,
+    };
 
     final buttonPadding = isToolbarVertical
         ? Toolbar._buttonPaddingVertical
