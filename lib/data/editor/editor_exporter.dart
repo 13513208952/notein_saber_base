@@ -12,18 +12,14 @@ import 'package:saber/components/canvas/_circle_stroke.dart';
 import 'package:saber/components/canvas/_rectangle_stroke.dart';
 import 'package:saber/components/canvas/_stroke.dart';
 import 'package:saber/components/canvas/canvas_preview.dart';
-import 'package:saber/components/canvas/inner_canvas.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/is_this_a_test.dart';
 import 'package:screenshot/screenshot.dart';
 
 abstract class EditorExporter {
-  /// Most* strokes can be drawn to the PDF canvas as vector graphics.
-  /// This function returns true if [stroke] is one of those strokes.
-  ///
-  /// Strokes that can't be drawn as vector graphics include:
-  /// - Highlighter strokes, because PDFs don't support transparency
-  /// - Pencil strokes, which need a special shader to look correct
+  /// Highlighters are rasterized with the page backdrop so PDF export uses
+  /// the same shared coverage and stacking as the editor and thumbnails.
+  /// Pencil strokes are rasterized for their shader.
   static bool shouldRasterizeStroke(Stroke stroke) {
     return stroke.toolId == .highlighter || stroke.toolId == .pencil;
   }
@@ -82,10 +78,7 @@ abstract class EditorExporter {
               height: pageSize.height,
               child: pw.CustomPaint(
                 foregroundPainter: (PdfGraphics pdfGraphics, PdfPoint size) {
-                  final backgroundColor = PdfColor.fromInt(
-                    coreInfo.backgroundColor?.toARGB32() ??
-                        InnerCanvas.defaultBackgroundColor.toARGB32(),
-                  ).flatten();
+                  var strokeOpacity = 1.0;
 
                   final strokes = page.strokes.where(
                     (stroke) => !shouldRasterizeStroke(stroke),
@@ -93,7 +86,13 @@ abstract class EditorExporter {
                   for (final stroke in strokes) {
                     final strokeColor = PdfColor.fromInt(
                       stroke.color.toARGB32(),
-                    ).flatten(background: backgroundColor);
+                    );
+                    if (strokeColor.alpha != strokeOpacity) {
+                      strokeOpacity = strokeColor.alpha;
+                      pdfGraphics.setGraphicState(
+                        PdfGraphicState(opacity: strokeOpacity),
+                      );
+                    }
 
                     /// Whether we need to fill the shape, or draw its stroke
                     final bool shouldFillShape;
@@ -151,10 +150,10 @@ abstract class EditorExporter {
 
   /// Returns a screenshot of the page at [pageIndex] in [coreInfo].
   ///
-  /// Note that screenshots do not include most* strokes
-  /// because they're added separately to the PDF as vector graphics.
-  /// See [shouldRasterizeStroke] for more details, or set
-  /// [rasterizeAllStrokes] to true to include all strokes in the screenshot.
+  /// By default, these include the paper, text, images and any strokes that
+  /// must be composited into them (see [shouldRasterizeStroke]). The remaining
+  /// ink is added as vectors by [generatePdf]. Use [rasterizeAllStrokes] to
+  /// include that ink here too.
   ///
   /// You must dispose this image when you're done.
   static Future<ui.Image> screenshotPage({

@@ -15,16 +15,17 @@ import 'utils/test_mock_channel_handlers.dart';
 
 void main() {
   group('Browse page folder navigation', () {
-    setUp(() {
+    setUp(() async {
       FlavorConfig.setup();
       setupMockPathProvider();
       stows.sentryConsent.value = .granted;
-      FileManager.init(shouldWatchRootDirectory: false);
+      await FileManager.init(shouldWatchRootDirectory: false);
       BrowsePage.overrideChildren = DirectoryChildren(
         const ['subfolder1', 'subfolder2'],
         const ['file1', 'file2', 'file3'],
       );
     });
+    tearDown(() => BrowsePage.overrideChildren = null);
     testWidgets('No back folder at root', (tester) async {
       await tester.pumpWidget(const _BrowseApp());
       await tester.pump();

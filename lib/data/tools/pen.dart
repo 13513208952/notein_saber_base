@@ -6,7 +6,6 @@ import 'package:saber/data/editor/page.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/data/tools/_tool.dart';
 import 'package:saber/data/tools/highlighter.dart';
-import 'package:saber/data/tools/pencil.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:sbn/tool_id.dart';
 
@@ -71,7 +70,7 @@ class Pen extends Tool {
       currentPen is! Highlighter,
       'Use Highlighter.currentHighlighter instead',
     );
-    assert(currentPen is! Pencil, 'Use Pencil.currentPencil instead');
+    assert(currentPen.toolId != .pencil);
     _currentPen = currentPen;
   }
 
@@ -119,9 +118,4 @@ class Pen extends Tool {
       defaultOptions.copyWith(smoothing: 0, streamline: 0);
   static StrokeOptions get highlighterOptions =>
       defaultOptions.copyWith(size: 50);
-  static StrokeOptions get pencilOptions => defaultOptions.copyWith(
-    streamline: 0.1,
-    start: StrokeEndOptions.start(taperEnabled: true, customTaper: 1),
-    end: StrokeEndOptions.end(taperEnabled: true, customTaper: 1),
-  );
 }

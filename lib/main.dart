@@ -237,7 +237,7 @@ class const App({super.key}) extends StatefulWidget {
   static final log = Logger('App');
 
   static String initialLocation = pathToFunction(RoutePaths.home)({
-    'subpage': HomePage.recentSubpage,
+    'subpage': HomePage.browseSubpage,
   });
   static final _router = GoRouter(
     initialLocation: initialLocation,

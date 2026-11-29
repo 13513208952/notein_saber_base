@@ -1,11 +1,8 @@
-import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:saber/components/home/sentry_consent_dialog.dart';
 import 'package:saber/components/navbar/responsive_navbar.dart';
 import 'package:saber/components/settings/update_manager.dart';
 import 'package:saber/components/theming/dynamic_material_app.dart';
 import 'package:saber/pages/home/browse.dart';
-import 'package:saber/pages/home/recent_notes.dart';
 import 'package:saber/pages/home/settings.dart';
 import 'package:saber/pages/home/whiteboard.dart';
 
@@ -42,7 +39,6 @@ class _HomePageState extends State<HomePage> {
     await null; // initState must be completed before using context
     if (!mounted) return;
     UpdateManager.showUpdateDialog(context);
-    SentryConsentDialog.showIfNeeded(context);
   }
 
   void _setState() {
@@ -55,10 +51,10 @@ class _HomePageState extends State<HomePage> {
       child: KeyedSubtree(
         key: ValueKey(widget.subpage),
         child: switch (widget.subpage) {
-          HomePage.browseSubpage => BrowsePage(path: widget.path),
+          HomePage.recentSubpage => const BrowsePage(showRecent: true),
           HomePage.whiteboardSubpage => const Whiteboard(),
           HomePage.settingsSubpage => const SettingsPage(),
-          _ => const RecentPage(),
+          _ => BrowsePage(path: widget.path),
         },
       ),
     );
@@ -66,6 +62,11 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.subpage == HomePage.browseSubpage ||
+        widget.subpage == HomePage.recentSubpage) {
+      return body;
+    }
+
     // hide navbar in fullscreen whiteboard
     if (widget.subpage == HomePage.whiteboardSubpage &&
         DynamicMaterialApp.isFullscreen) {

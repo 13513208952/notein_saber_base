@@ -141,6 +141,27 @@ class Stows {
     true,
     volatile: !_isOnMainIsolate,
   );
+  final editorEraserPressure = PlainStow(
+    'editorEraserPressure', false, volatile: !_isOnMainIsolate,
+  );
+  final editorPullToAddPage = PlainStow(
+    'editorPullToAddPage', false, volatile: !_isOnMainIsolate,
+  );
+  final editorFlipPageNumber = PlainStow(
+    'editorFlipPageNumber', false, volatile: !_isOnMainIsolate,
+  );
+  final editorSinglePageScroll = PlainStow(
+    'editorSinglePageScroll', false, volatile: !_isOnMainIsolate,
+  );
+  final editorFreePaper = PlainStow(
+    'editorFreePaper', false, volatile: !_isOnMainIsolate,
+  );
+  final editorActionOrder = PlainStow(
+    'editorActionOrder', '', volatile: !_isOnMainIsolate,
+  );
+  final editorHiddenActions = PlainStow(
+    'editorHiddenActions', '', volatile: !_isOnMainIsolate,
+  );
   final editorAutoInvert = PlainStow(
     'editorAutoInvert',
     true,
@@ -261,12 +282,6 @@ class Stows {
         fromJson: _strokeOptionsFromJson,
         volatile: !_isOnMainIsolate,
       ),
-      lastPencilOptions = PlainStow.json(
-        'lastPencilProperties',
-        Pen.pencilOptions,
-        fromJson: _strokeOptionsFromJson,
-        volatile: !_isOnMainIsolate,
-      ),
       lastShapePenOptions = PlainStow.json(
         'lastShapePenProperties',
         Pen.shapePenOptions,
@@ -286,11 +301,6 @@ class Stows {
       lastHighlighterColor = PlainStow(
         'lastHighlighterColor',
         Colors.yellow.withAlpha(Highlighter.alpha).toARGB32(),
-        volatile: !_isOnMainIsolate,
-      ),
-      lastPencilColor = PlainStow(
-        'lastPencilColor',
-        Colors.black.toARGB32(),
         volatile: !_isOnMainIsolate,
       ),
       lastShapePenColor = PlainStow(

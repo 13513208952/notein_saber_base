@@ -8,6 +8,7 @@ import 'package:saber/components/canvas/_stroke.dart';
 import 'package:saber/components/canvas/canvas_image.dart';
 import 'package:saber/components/canvas/image/editor_image.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
+import 'package:saber/data/editor/page.dart';
 import 'package:saber/data/extensions/color_extensions.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/data/tools/select.dart';
@@ -25,6 +26,7 @@ class InnerCanvas extends StatefulWidget {
     this.showPageIndicator = true,
     this.textEditing = false,
     required this.coreInfo,
+    this.previewQuill,
     required this.currentStroke,
     required this.currentStrokeDetectedShape,
     required this.currentSelection,
@@ -41,6 +43,7 @@ class InnerCanvas extends StatefulWidget {
   final bool showPageIndicator;
   final bool textEditing;
   final EditorCoreInfo coreInfo;
+  final QuillStruct? previewQuill;
   final Stroke? currentStroke;
   final RecognizedUnistroke? currentStrokeDetectedShape;
   final SelectResult? currentSelection;
@@ -80,37 +83,41 @@ class _InnerCanvasState extends State<InnerCanvas> {
     }
 
     final page = widget.coreInfo.pages[widget.pageIndex];
+    final backgroundImage = page.backgroundImage;
+    // Imported PDFs have a single bitmap backdrop, not separate glyphs.
+    // Blend into its paper without obscuring dark (or inverted light) text.
+    final BlendMode highlightBlendMode = switch (backgroundImage) {
+      PdfEditorImage(:final invertible) =>
+        invert && invertible ? .lighten : .darken,
+      _ => .srcOver,
+    };
 
-    final quillEditor = widget.coreInfo.pages.isNotEmpty
-        ? QuillEditor(
-            controller:
-                widget.coreInfo.pages[widget.pageIndex].quill.controller,
-            config: QuillEditorConfig(
-              customStyles: SaberQuillStyles.get(
-                invert: invert,
-                secondary: colorScheme.secondary,
-                lineHeight: widget.coreInfo.lineHeight,
-              ),
-              scrollable: false,
-              autoFocus: false,
-              expands: true,
-              placeholder: widget.textEditing
-                  ? t.editor.quill.typeSomething
-                  : null,
-              showCursor: true,
-              keyboardAppearance: invert ? .dark : .light,
-              padding: .only(
-                top: widget.coreInfo.lineHeight * 1.2,
-                left: widget.coreInfo.lineHeight * 0.5,
-                right: widget.coreInfo.lineHeight * 0.5,
-                bottom: widget.coreInfo.lineHeight * 0.5,
-              ),
-              showCodeBlockLineNumbers: false,
-            ),
-            scrollController: ScrollController(),
-            focusNode: widget.coreInfo.pages[widget.pageIndex].quill.focusNode,
-          )
-        : null;
+    final quill = widget.previewQuill ?? page.quill;
+    final quillEditor = QuillEditor(
+      controller: quill.controller,
+      config: QuillEditorConfig(
+        customStyles: SaberQuillStyles.get(
+          invert: invert,
+          secondary: colorScheme.secondary,
+          lineHeight: widget.coreInfo.lineHeight,
+        ),
+        scrollable: false,
+        autoFocus: false,
+        expands: true,
+        placeholder: widget.textEditing ? t.editor.quill.typeSomething : null,
+        showCursor: true,
+        keyboardAppearance: invert ? .dark : .light,
+        padding: .only(
+          top: widget.coreInfo.lineHeight * 1.2,
+          left: widget.coreInfo.lineHeight * 0.5,
+          right: widget.coreInfo.lineHeight * 0.5,
+          bottom: widget.coreInfo.lineHeight * 0.5,
+        ),
+        showCodeBlockLineNumbers: false,
+      ),
+      scrollController: ScrollController(),
+      focusNode: quill.focusNode,
+    );
 
     return RepaintBoundary(
       child: CustomPaint(
@@ -139,7 +146,6 @@ class _InnerCanvasState extends State<InnerCanvas> {
           repaint: widget.redrawPageListenable,
           invert: invert,
           strokes: page.strokes,
-          laserStrokes: page.laserStrokes,
           currentStroke: widget.currentStroke,
           currentSelection: widget.currentSelection,
           primaryColor: primaryColor,
@@ -158,15 +164,36 @@ class _InnerCanvasState extends State<InnerCanvas> {
           child: DeferredPointerHandler(
             child: Stack(
               children: [
-                if (page.backgroundImage != null)
+                if (backgroundImage != null)
                   CanvasImage(
                     filePath: widget.coreInfo.filePath,
-                    image: page.backgroundImage!,
+                    image: backgroundImage,
                     pageSize: Size(widget.width, widget.height),
                     setAsBackground: null,
                     isBackground: true,
                     readOnly: true,
                   ),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      // A PDF's blend mode needs the actual backdrop, not an
+                      // independently raster-cached highlight picture.
+                      willChange:
+                          backgroundImage is PdfEditorImage ||
+                          widget.currentStroke?.toolId == .highlighter,
+                      painter: CanvasHighlightsPainter(
+                        repaint: widget.redrawPageListenable,
+                        strokes: page.strokes,
+                        currentStroke: widget.currentStroke,
+                        currentSelection: widget.currentSelection,
+                        primaryColor: primaryColor,
+                        currentScale: widget.currentScale,
+                        invert: invert,
+                        backgroundBlendMode: highlightBlendMode,
+                      ),
+                    ),
+                  ),
+                ),
                 Positioned(
                   top: 0,
                   left: 0,

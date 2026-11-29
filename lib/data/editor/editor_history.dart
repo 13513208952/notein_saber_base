@@ -2,8 +2,10 @@ import 'package:flutter_quill/flutter_quill.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:saber/components/canvas/_stroke.dart';
 import 'package:saber/components/canvas/image/editor_image.dart';
+import 'package:saber/data/editor/editor_metadata_change.dart';
 import 'package:saber/data/editor/page.dart';
 import 'package:sbn/canvas_background_pattern.dart';
+import 'package:saber/data/tools/eraser.dart';
 import 'package:sbn/change.dart';
 
 class EditorHistory {
@@ -169,6 +171,15 @@ class const HistoricDelete({
   HistoricAdd reverse() => .new(strokes: strokes, images: images);
 }
 
+class const HistoricErase({
+  required final int pageIndex,
+  required final List<EraserEdit> edits,
+  final bool restore = true,
+}) extends Historic {
+  @override
+  HistoricErase reverse() => .new(pageIndex: pageIndex, edits: edits, restore: !restore);
+}
+
 /// A stroke or image was moved.
 ///
 /// If [pageIndex] does not equal [prevPageIndex],
@@ -263,6 +274,14 @@ class const HistoricColorChange({
       (key, value) => MapEntry(key, value.reverse()),
     ),
   );
+}
+
+class const HistoricMetadataChange({
+  required final EditorMetadataChange change,
+  final bool restore = true,
+}) extends Historic {
+  @override
+  HistoricMetadataChange reverse() => .new(change: change, restore: !restore);
 }
 
 /// A page's background pattern was changed.

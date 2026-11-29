@@ -4,6 +4,8 @@ import 'package:saber/components/canvas/image/editor_image.dart';
 import 'package:saber/data/tools/_tool.dart';
 import 'package:sbn/tool_id.dart';
 
+enum SelectionShape { freehand, rectangle }
+
 class Select extends Tool {
   new _();
 
@@ -22,6 +24,9 @@ class Select extends Tool {
     pageIndexStart: null,
   );
   var doneSelecting = false;
+  SelectionShape shape = .freehand;
+  Offset _origin = .zero;
+
 
   @override
   ToolId get toolId => .select;
@@ -59,12 +64,20 @@ class Select extends Tool {
       path: Path(),
       pageIndexStart: pageIndex,
     );
-    selectResult.path.moveTo(position.dx, position.dy);
-    onDragUpdate(position);
+    _origin = position;
+    if (shape == .freehand) {
+      selectResult.path.moveTo(position.dx, position.dy);
+    }
   }
 
   void onDragUpdate(Offset position) {
-    selectResult.path.lineTo(position.dx, position.dy);
+    if (shape == .rectangle) {
+      selectResult.path
+        ..reset()
+        ..addRect(Rect.fromPoints(_origin, position));
+    } else {
+      selectResult.path.lineTo(position.dx, position.dy);
+    }
   }
 
   /// Adds the indices of any [strokes] that are inside the selection area

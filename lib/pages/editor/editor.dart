@@ -9,6 +9,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
 import 'package:flutter_quill/flutter_quill.dart' as flutter_quill;
 import 'package:keybinder/keybinder.dart';
 import 'package:logging/logging.dart';
@@ -22,6 +23,14 @@ import 'package:saber/components/canvas/canvas_gesture_detector.dart';
 import 'package:saber/components/canvas/canvas_image.dart';
 import 'package:saber/components/canvas/image/editor_image.dart';
 import 'package:saber/components/canvas/save_indicator.dart';
+import 'package:saber/components/editor/editor_document_panel.dart';
+import 'package:saber/components/editor/editor_page_overview.dart';
+import 'package:saber/components/editor/editor_panel_style.dart';
+import 'package:saber/components/editor/editor_pen_dock.dart';
+import 'package:saber/components/home/reference_note_creation.dart';
+import 'package:saber/components/home/reference_note_storage.dart';
+import 'package:saber/components/settings/reference_settings.dart';
+import 'package:saber/components/canvas/image/pdf_editor_image.dart';
 import 'package:saber/components/editor/read_only_banner.dart';
 import 'package:saber/components/theming/adaptive_alert_dialog.dart';
 import 'package:saber/components/theming/adaptive_icon.dart';
@@ -43,9 +52,7 @@ import 'package:saber/data/prefs.dart';
 import 'package:saber/data/tools/_tool.dart';
 import 'package:saber/data/tools/eraser.dart';
 import 'package:saber/data/tools/highlighter.dart';
-import 'package:saber/data/tools/laser_pointer.dart';
 import 'package:saber/data/tools/pen.dart';
-import 'package:saber/data/tools/pencil.dart';
 import 'package:saber/data/tools/select.dart';
 import 'package:saber/data/tools/shape_pen.dart';
 import 'package:saber/i18n/strings.g.dart';
@@ -100,6 +107,38 @@ class Editor extends StatefulWidget {
 class EditorState extends State<Editor> {
   final log = Logger('EditorState');
 
+  bool _documentsOpen = false, _overviewOpen = false, _pensOpen = true;
+  bool _reading = false;
+  bool get _canEdit => !_reading && !coreInfo.readOnly;
+  final _pageIndex = ValueNotifier(0);
+
+  void _jumpToPage(int index) {
+    final viewport = _canvasGestureDetectorKey.currentState?.containerBounds;
+    CanvasGestureDetector.scrollToPage(
+      pageIndex: index,
+      pages: coreInfo.pages,
+      screenWidth: viewport?.maxWidth ?? MediaQuery.sizeOf(context).width,
+      transformationController: _transformationController,
+    );
+    _pageIndex.value = index;
+  }
+
+  void _updateOverviewIndex() {
+    if (_overviewOpen && mounted) _pageIndex.value = currentPageIndex;
+  }
+
+  void _appendPage(int after) {
+    insertPageAfter(after);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _jumpToPage(after + 1);
+    });
+  }
+
+  Future<void> _openEditor(String? path) async {
+    if (savingState.value != .saved) await saveToFile();
+    if (!mounted || savingState.value != .saved) return;
+    context.pushReplacement(Uri(path: '/edit', queryParameters: path == null ? null : {'path': path}).toString());
+  }
   late var coreInfo = EditorCoreInfo.placeholder;
 
   final _canvasGestureDetectorKey = GlobalKey<CanvasGestureDetectorState>();
@@ -143,15 +182,14 @@ class EditorState extends State<Editor> {
       case .highlighter:
         return Highlighter.currentHighlighter;
       case .pencil:
-        return Pencil.currentPencil;
+      case .laserPointer:
+        return Pen.fountainPen();
       case .eraser:
         return Eraser();
       case .select:
         return Select.currentSelect;
       case .textEditing:
         return Tool.textEditing;
-      case .laserPointer:
-        return LaserPointer.currentLaserPointer;
     }
   }();
   Tool get currentTool => _currentTool;
@@ -187,6 +225,7 @@ class EditorState extends State<Editor> {
 
     _initAsync();
     _assignKeybindings();
+    _transformationController.addListener(_updateOverviewIndex);
 
     super.initState();
   }
@@ -219,7 +258,7 @@ class EditorState extends State<Editor> {
       listenToQuillChanges(coreInfo.pages[pageIndex].quill, pageIndex);
     }
 
-    if (coreInfo.isEmpty) {
+    if (coreInfo.pages.isEmpty) {
       createPage(-1);
     } else {
       for (final page in coreInfo.pages) {
@@ -369,13 +408,26 @@ class EditorState extends State<Editor> {
       case (final HistoricDelete historic):
         for (final stroke in historic.strokes) {
           createPage(stroke.pageIndex);
-          coreInfo.pages[stroke.pageIndex].insertStroke(stroke);
+          coreInfo.pages[stroke.pageIndex].strokes.add(stroke);
         }
         for (final image in historic.images) {
           createPage(image.pageIndex);
           coreInfo.pages[image.pageIndex].images.add(image);
           image.newImage = true;
         }
+
+      case (final HistoricErase historic):
+        final strokes = coreInfo.pages[historic.pageIndex].strokes;
+        if (historic.restore) {
+          for (final edit in historic.edits.reversed) {
+            strokes.replaceRange(edit.index, edit.index + edit.fragments.length, [edit.original]);
+          }
+        } else {
+          for (final edit in historic.edits) {
+            strokes.replaceRange(edit.index, edit.index + 1, edit.fragments);
+          }
+        }
+        coreInfo.pages[historic.pageIndex].redrawStrokes();
 
       case (final HistoricPageDelete historic):
         // make sure we already have a (blank/otherwise) page at this index
@@ -478,6 +530,10 @@ class EditorState extends State<Editor> {
 
       case (final HistoricBackgroundPatternChange historic):
         coreInfo.backgroundPattern = historic.change.previous;
+
+      case (final HistoricMetadataChange historic):
+        final change = historic.change;
+        change.apply(historic.restore ? change.before : change.after);
     }
 
     if (historic is! HistoricMove) {
@@ -520,7 +576,7 @@ class EditorState extends State<Editor> {
   PointerDeviceKind? currentPointerKind;
   double? currentPressure;
   bool isDrawGesture(ScaleStartDetails details) {
-    if (coreInfo.readOnly) return false;
+    if (!_canEdit) return false;
 
     CanvasImage.activeListener
         .notifyListenersPlease(); // un-select active image
@@ -534,7 +590,9 @@ class EditorState extends State<Editor> {
       // is a zoom gesture, remove accidental stroke
       if (lastSeenPointerCount == 1 &&
           stows.editorFingerDrawing.value &&
-          (currentTool is Pen || currentTool is Eraser)) {
+          currentTool is Pen &&
+          history.canUndo &&
+          history.peekUndo() is HistoricAdd) {
         final item = history.removeAccidentalStroke();
         if (item != null) undo(item);
       }
@@ -574,13 +632,8 @@ class EditorState extends State<Editor> {
         currentPressure,
       );
     } else if (currentTool is Eraser) {
-      for (final stroke in (currentTool as Eraser).checkForOverlappingStrokes(
-        position,
-        page.strokes,
-      )) {
-        page.strokes.remove(stroke);
-      }
-      removeExcessPages();
+      (currentTool as Eraser).start(position, dragPageIndex!, page.strokes,
+        pressure: stows.editorEraserPressure.value ? currentPressure : null);
     } else if (currentTool is Select) {
       final select = currentTool as Select;
       if (select.doneSelecting &&
@@ -591,8 +644,6 @@ class EditorState extends State<Editor> {
         select.onDragStart(position, dragPageIndex!);
         history.canRedo = true; // selection doesn't affect history
       }
-    } else if (currentTool is LaserPointer) {
-      (currentTool as LaserPointer).onDragStart(position, page, dragPageIndex!);
     }
 
     previousPosition = position;
@@ -618,14 +669,9 @@ class EditorState extends State<Editor> {
       (currentTool as Pen).onDragUpdate(position, currentPressure);
       page.redrawStrokes();
     } else if (currentTool is Eraser) {
-      for (final stroke in (currentTool as Eraser).checkForOverlappingStrokes(
-        position,
-        page.strokes,
-      )) {
-        page.strokes.remove(stroke);
-      }
+      (currentTool as Eraser).update(position, page.strokes,
+        pressure: stows.editorEraserPressure.value ? currentPressure : null);
       page.redrawStrokes();
-      removeExcessPages();
     } else if (currentTool is Select) {
       final select = currentTool as Select;
       if (select.doneSelecting) {
@@ -680,9 +726,6 @@ class EditorState extends State<Editor> {
         select.onDragUpdate(position);
       }
       page.redrawStrokes();
-    } else if (currentTool is LaserPointer) {
-      (currentTool as LaserPointer).onDragUpdate(position);
-      page.redrawStrokes();
     }
     previousPosition = position;
     moveOffset += offset;
@@ -706,7 +749,7 @@ class EditorState extends State<Editor> {
     pageOrig.strokes.remove(stroke);
     stroke.pageIndex = pageIndexDest;
     stroke.page = pageDest;
-    pageDest.insertStroke(stroke);
+    pageDest.strokes.add(stroke);
     return true;
   }
 
@@ -777,17 +820,18 @@ class EditorState extends State<Editor> {
         }
 
         createPage(newStroke.pageIndex);
-        page.insertStroke(newStroke);
+        page.strokes.add(newStroke);
         history.recordChange(HistoricAdd(strokes: [newStroke], images: []));
       } else if (currentTool is Eraser) {
-        final erased = (currentTool as Eraser).onDragEnd();
+        final erased = (currentTool as Eraser).finish(page.strokes);
         if (stylusButtonWasPressed || stows.disableEraserAfterUse.value) {
           // restore previous tool
           stylusButtonWasPressed = false;
           currentTool = _lastNonEraserTool;
         }
         if (erased.isEmpty) return;
-        history.recordChange(HistoricDelete(strokes: erased, images: []));
+        history.recordChange(HistoricErase(pageIndex: dragPageIndex!, edits: erased));
+        page.redrawStrokes();
       } else if (currentTool is Select) {
         if (moveOffset == .zero) return;
         final select = currentTool as Select;
@@ -815,15 +859,6 @@ class EditorState extends State<Editor> {
             Select.currentSelect.unselect();
           }
         }
-      } else if (currentTool is LaserPointer) {
-        shouldSave = false;
-        final newStroke = (currentTool as LaserPointer).onDragEnd(
-          page.redrawStrokes,
-          (Stroke stroke) {
-            page.laserStrokes.remove(stroke);
-          },
-        );
-        if (newStroke != null) page.laserStrokes.add(newStroke);
       }
     });
 
@@ -1041,6 +1076,7 @@ class EditorState extends State<Editor> {
       coreInfo.assetCache.allowRemovingAssets = true;
     }
     try {
+      await ReferenceNoteStorage.snapshot(filePath);
       await Future.wait([
         FileManager.writeFile(filePath, bson, awaitWrite: true),
         for (int i = 0; i < assets.length; ++i)
@@ -1100,6 +1136,7 @@ class EditorState extends State<Editor> {
 
     if (_filenameFormKey.currentState?.validate() ??
         _validateFilenameTextField(newName) == null) {
+      final oldPath = coreInfo.filePath;
       coreInfo.filePath = await FileManager.moveFile(
         coreInfo.filePath + Editor.extension,
         newName.trim() + Editor.extension,
@@ -1108,6 +1145,7 @@ class EditorState extends State<Editor> {
         0,
         coreInfo.filePath.lastIndexOf(Editor.extension),
       );
+      await ReferenceNoteStorage.relocate(oldPath, coreInfo.filePath);
       needsNaming = false;
     }
 
@@ -1447,8 +1485,9 @@ class EditorState extends State<Editor> {
   /// which guarantees the correct background color and omits UI elements
   /// like selection bounds or the text cursor. It computes a dynamic [pixelRatio]
   /// to ensure high quality while averting Out-Of-Memory exceptions on large canvases.
-  Future exportAsPng(BuildContext context) async {
-    final page = coreInfo.pages[currentPageIndex];
+  Future<void> exportAsPng(BuildContext context, {int? pageIndex}) async {
+    final index = pageIndex ?? currentPageIndex;
+    final page = coreInfo.pages[index];
 
     const maxRasterizableSize = 3000.0;
     var targetPixelRatio = maxRasterizableSize / page.size.longestSide;
@@ -1457,7 +1496,7 @@ class EditorState extends State<Editor> {
     try {
       final image = await EditorExporter.screenshotPage(
         coreInfo: coreInfo,
-        pageIndex: currentPageIndex,
+        pageIndex: index,
         rasterizeAllStrokes: true,
         pixelRatio: targetPixelRatio,
       );
@@ -1466,7 +1505,7 @@ class EditorState extends State<Editor> {
 
       if (!context.mounted) return;
       await FileManager.exportFile(
-        '${coreInfo.fileName}_page_${currentPageIndex + 1}.png',
+        '${coreInfo.fileName}_page_${index + 1}.png',
         pngBytes!.buffer.asUint8List(),
         isImage: true,
         context: context,
@@ -1478,11 +1517,9 @@ class EditorState extends State<Editor> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = ColorScheme.of(context);
     final platform = Theme.of(context).platform;
-    final isToolbarVertical =
-        stows.editorToolbarAlignment.value == .left ||
-        stows.editorToolbarAlignment.value == .right;
+    final overview = _overviewOpen && coreInfo.filePath.isNotEmpty;
+    final isPdf = coreInfo.pages.any((page) => page.backgroundImage is PdfEditorImage);
 
     final Widget canvas = CanvasGestureDetector(
       key: _canvasGestureDetectorKey,
@@ -1498,6 +1535,9 @@ class EditorState extends State<Editor> {
       updatePointerData: updatePointerData,
       undo: undo,
       redo: redo,
+      onPullAddPage: !_canEdit || isPdf
+          ? null
+          : () => _appendPage(coreInfo.pages.length - 1),
       pages: coreInfo.pages,
       initialPageIndex: coreInfo.initialPageIndex,
       pageBuilder: pageBuilder,
@@ -1529,7 +1569,7 @@ class EditorState extends State<Editor> {
     );
 
     final Widget toolbar = Collapsible(
-      axis: isToolbarVertical ? .horizontal : .vertical,
+      axis: .vertical,
       collapsed:
           DynamicMaterialApp.isFullscreen &&
           !stows.editorToolbarShowInFullscreen.value,
@@ -1539,17 +1579,11 @@ class EditorState extends State<Editor> {
         child: Toolbar(
           readOnly: coreInfo.readOnly,
           setTool: (tool) {
-            if (tool is Eraser && currentTool is Eraser) {
-              // setTool(Eraser) is a special case to toggle the eraser on/off
-              tool = _lastNonEraserTool;
-            }
 
             currentTool = tool;
 
             if (tool is Highlighter) {
               Highlighter.currentHighlighter = tool;
-            } else if (tool is Pencil) {
-              Pencil.currentPencil = tool;
             } else if (tool is Pen) {
               Pen.currentPen = tool;
             }
@@ -1630,13 +1664,25 @@ class EditorState extends State<Editor> {
                 (currentTool as Highlighter).color = color.withAlpha(
                   Highlighter.alpha,
                 );
+                stows.lastHighlighterColor.value = (currentTool as Highlighter).color.toARGB32();
               } else if (currentTool is Pen) {
                 (currentTool as Pen).color = color;
+                switch (currentTool.toolId) {
+                  case .fountainPen:
+                    stows.lastFountainPenColor.value = color.toARGB32();
+                  case .ballpointPen:
+                    stows.lastBallpointPenColor.value = color.toARGB32();
+                  case .shapePen:
+                    stows.lastShapePenColor.value = color.toARGB32();
+                  default:
+                    break;
+                }
               } else if (currentTool is Select) {
                 // Changes color of selected strokes
                 final select = currentTool as Select;
                 if (select.doneSelecting) {
                   final strokes = select.selectResult.strokes;
+                  if (strokes.isEmpty) return;
 
                   final colorChanges = <Stroke, Change<Color>>{};
                   for (final stroke in strokes) {
@@ -1660,31 +1706,10 @@ class EditorState extends State<Editor> {
           },
           quillFocus: quillFocus,
           textEditing: currentTool == Tool.textEditing,
-          toggleTextEditing: () => setState(() {
-            if (currentTool == Tool.textEditing) {
-              currentTool = Pen.currentPen;
-              for (final page in coreInfo.pages) {
-                // unselect text, but maintain cursor position
-                page.quill.controller.moveCursorToPosition(
-                  page.quill.controller.selection.extentOffset,
-                );
-                page.quill.focusNode.unfocus();
-              }
-            } else {
-              currentTool = Tool.textEditing;
-              quillFocus.value = coreInfo.pages[currentPageIndex].quill
-                ..focusNode.requestFocus();
-            }
-          }),
-          undo: undo,
-          isUndoPossible: history.canUndo,
-          redo: redo,
-          isRedoPossible: history.canRedo,
           toggleFingerDrawing: () {
             stows.editorFingerDrawing.value = !stows.editorFingerDrawing.value;
             lastSeenPointerCount = 0;
           },
-          pickPhoto: _pickPhotos,
           paste: paste,
           exportAsSba: exportAsSba,
           exportAsPdf: exportAsPdf,
@@ -1693,46 +1718,51 @@ class EditorState extends State<Editor> {
       ),
     );
 
-    final Widget body;
-    if (isToolbarVertical) {
-      final editorToolbarAlignment = stows.editorToolbarAlignment.value;
-      body = Row(
-        textDirection: editorToolbarAlignment == .left ? .ltr : .rtl,
-        children: [
-          toolbar,
-          Expanded(
-            child: Column(
-              children: [
-                Expanded(
-                  child: SafeArea(
-                    left: editorToolbarAlignment != .left,
-                    right: editorToolbarAlignment != .right,
-                    child: canvas,
-                  ),
-                ),
-                readonlyBanner,
-              ],
-            ),
-          ),
-        ],
-      );
-    } else {
-      final editorToolbarAlignment = stows.editorToolbarAlignment.value;
-      body = Column(
-        verticalDirection: editorToolbarAlignment == .up ? .up : .down,
-        children: [
-          Expanded(
-            child: SafeArea(
-              top: editorToolbarAlignment != .up,
-              bottom: editorToolbarAlignment != .down,
-              child: canvas,
-            ),
-          ),
-          toolbar,
-          readonlyBanner,
-        ],
-      );
-    }
+    final body = LayoutBuilder(builder: (context, constraints) {
+      return Stack(children: [
+        Positioned.fill(child: AnimatedPadding(
+          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : editorPageOverviewDuration,
+          curve: editorPanelMotionCurve,
+          padding: EdgeInsets.only(right: overview ? editorPanelWidth(constraints.maxWidth) : 0),
+          child: Stack(children: [
+            Positioned.fill(child: ColoredBox(color: const Color(0xff171717), child: canvas)),
+            if (_pensOpen && _canEdit)
+              Positioned.fill(child: EditorPenDock(
+                initialDock: stows.editorToolbarAlignment.value,
+                onDockChanged: (edge) => stows.editorToolbarAlignment.value = edge,
+                compactChild: const Icon(Icons.edit, color: Colors.white),
+                child: toolbar,
+              )),
+            Align(alignment: Alignment.bottomLeft, child: readonlyBanner),
+          ]),
+        )),
+        if (coreInfo.filePath.isNotEmpty)
+          Positioned.fill(child: EditorPageOverview(
+            open: overview,
+            coreInfo: coreInfo,
+            currentPageIndex: _pageIndex,
+            onClose: () => setState(() => _overviewOpen = false),
+            onOpenDocuments: () => setState(() => _documentsOpen = true),
+            onJumpToPage: _jumpToPage,
+            onShowTiles: _showPageManager,
+            onDuplicatePage: _canEdit ? duplicatePage : null,
+            onExportPage: (index) => exportAsPng(context, pageIndex: index),
+            onTrashPage: _canEdit && coreInfo.pages.length > 1 ? _trashPage : null,
+            onMetadataChanged: _canEdit ? (change) {
+              history.recordChange(HistoricMetadataChange(change: change));
+              autosaveAfterDelay();
+            } : null,
+          )),
+        Positioned.fill(child: EditorDocumentOverlay(
+          open: _documentsOpen,
+          currentPath: coreInfo.filePath,
+          onClose: () => setState(() => _documentsOpen = false),
+          onOpenDocument: _openEditor,
+          onCreateStandard: () => _createFromDocuments(quick: false),
+          onCreateQuick: () => _createFromDocuments(quick: true),
+        )),
+      ]);
+    });
 
     return ValueListenableBuilder(
       valueListenable: savingState,
@@ -1780,56 +1810,80 @@ class EditorState extends State<Editor> {
                   savingState: savingState,
                   triggerSave: saveToFile,
                 ),
+                centerTitle: true,
+                backgroundColor: const Color(0xff202020),
+                foregroundColor: Colors.white,
                 actions: [
-                  IconButton(
-                    icon: const AdaptiveIcon(
-                      icon: Icons.insert_page_break,
-                      cupertinoIcon: CupertinoIcons.add,
+                  SizedBox(
+                    width: MediaQuery.sizeOf(context).width * .72,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      reverse: true,
+                      child: Row(textDirection: TextDirection.rtl, children: [
+                      PopupMenuButton<String>(
+                        tooltip: '更多编辑选项',
+                        icon: const Icon(Icons.more_horiz),
+                        onSelected: (action) async {
+                          switch (action) {
+                            case 'toolbar':
+                              await showReferenceToolbarSettings(context);
+                              if (mounted) setState(() {});
+                            case 'add':
+                              _appendPage(currentPageIndex);
+                            case 'paper':
+                              _showPaper();
+                            case 'reading':
+                              if (currentTool == Tool.textEditing) _toggleText();
+                              setState(() => _reading = true);
+                            case 'writing':
+                              setState(() => _reading = false);
+                            case 'pdf':
+                              await exportAsPdf(context);
+                            case 'pages':
+                              showDialog<void>(context: context, builder: (context) => AdaptiveAlertDialog(
+                                title: Text(t.editor.pages), content: pageManager(context), actions: const [],
+                              ));
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          const PopupMenuItem(value: 'toolbar', child: Text('工具栏设置   ›')),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(value: 'add', enabled: _canEdit, child: const Text('插入页面')),
+                          const PopupMenuItem(value: 'pages', child: Text('管理页面')),
+                          PopupMenuItem(value: 'paper', enabled: _canEdit, child: const Text('修改模板')),
+                          const PopupMenuDivider(),
+                          CheckedPopupMenuItem(value: 'writing', enabled: !coreInfo.readOnly, checked: !_reading, child: const Text('书写模式')),
+                          CheckedPopupMenuItem(value: 'reading', checked: _reading, child: const Text('阅读模式')),
+                          const PopupMenuDivider(),
+                          const PopupMenuItem(value: 'pdf', child: Text('导出 PDF')),
+                        ],
+                      ),
+                      _editorAction(Icons.settings_outlined, '设置', () async {
+                        await showReferenceSettings(context);
+                        if (mounted) setState(() {});
+                      }),
+                      for (final action in referenceToolbarActionOrder.reversed)
+                        if (!referenceHiddenToolbarActions.contains(action))
+                          switch (action) {
+                            'documents' => _editorAction(Icons.view_sidebar_outlined, '文档列表', () => setState(() => _documentsOpen = !_documentsOpen)),
+                            'grid' => _editorAction(Icons.grid_view, '平铺缩略图', _showPageManager),
+                            'hand' => _editorAction(Icons.pan_tool_outlined, '移动画布', () => setState(() => stows.editorFingerDrawing.value = !stows.editorFingerDrawing.value)),
+                            'undo' => _editorAction(Icons.undo, t.editor.toolbar.undo, history.canUndo ? undo : null),
+                            'redo' => _editorAction(Icons.redo, t.editor.toolbar.redo, history.canRedo ? redo : null),
+                            'pens' => _editorAction(Icons.edit, '笔盒', () => setState(() => _pensOpen = !_pensOpen)),
+                            'text' => _editorAction(Icons.text_fields, t.editor.toolbar.text, _canEdit ? _toggleText : null),
+                            'image' => _editorAction(Icons.photo_outlined, t.editor.toolbar.photo, _canEdit ? _pickPhotos : null),
+                            'fullscreen' => _editorAction(Icons.fullscreen, t.editor.toolbar.fullscreen, () => DynamicMaterialApp.setFullscreen(true, updateSystem: true)),
+                            'addPage' => _editorAction(Icons.note_add_outlined, t.editor.menu.insertPage, _canEdit ? () => _appendPage(currentPageIndex) : null),
+                            'paper' => _editorAction(Icons.texture, '纸张', _canEdit ? _showPaper : null),
+                            'overview' => _editorAction(Icons.view_sidebar_outlined, '页面概览', () => setState(() {
+                              _pageIndex.value = currentPageIndex;
+                              _overviewOpen = !_overviewOpen;
+                            })),
+                            _ => const SizedBox.shrink(),
+                          },
+                    ]),
                     ),
-                    tooltip: t.editor.menu.insertPage,
-                    onPressed: () => setState(() {
-                      final currentPageIndex = this.currentPageIndex;
-                      insertPageAfter(currentPageIndex);
-                      CanvasGestureDetector.scrollToPage(
-                        pageIndex: currentPageIndex + 1,
-                        pages: coreInfo.pages,
-                        screenWidth: MediaQuery.sizeOf(context).width,
-                        transformationController: _transformationController,
-                      );
-                    }),
-                  ),
-                  IconButton(
-                    icon: const AdaptiveIcon(
-                      icon: Icons.grid_view,
-                      cupertinoIcon: CupertinoIcons.rectangle_grid_2x2,
-                    ),
-                    tooltip: t.editor.pages,
-                    onPressed: () {
-                      showDialog(
-                        context: context,
-                        builder: (context) => AdaptiveAlertDialog(
-                          title: Text(t.editor.pages),
-                          content: pageManager(context),
-                          actions: const [],
-                        ),
-                      );
-                    },
-                  ),
-                  IconButton(
-                    icon: const AdaptiveIcon(
-                      icon: Icons.more_vert,
-                      cupertinoIcon: CupertinoIcons.ellipsis_vertical,
-                    ),
-                    onPressed: () {
-                      showModalBottomSheet(
-                        context: context,
-                        builder: (context) => bottomSheet(context),
-                        isScrollControlled: true,
-                        showDragHandle: true,
-                        backgroundColor: colorScheme.surface,
-                        constraints: const BoxConstraints(maxWidth: 500),
-                      );
-                    },
                   ),
                 ],
               ),
@@ -1848,6 +1902,42 @@ class EditorState extends State<Editor> {
       ),
     );
   }
+
+  Widget _editorAction(IconData icon, String label, VoidCallback? action) =>
+      IconButton(icon: Icon(icon, size: 20), tooltip: label, onPressed: action);
+
+  void _showPageManager() {
+    _pageIndex.value = currentPageIndex;
+    showEditorPageTiles(context, coreInfo: coreInfo, currentPageIndex: _pageIndex,
+      onJumpToPage: _jumpToPage,
+      onAddPage: _canEdit ? () => _appendPage(coreInfo.pages.length - 1) : null,
+    );
+  }
+
+  Future<void> _createFromDocuments({required bool quick}) async {
+    final folder = p.posix.dirname(coreInfo.filePath);
+    final path = quick
+        ? await createQuickReferenceNote(context, folder)
+        : await createStandardReferenceNote(context, folder);
+    if (mounted && path != null) await _openEditor(path);
+  }
+
+  void _showPaper() {
+    showModalBottomSheet<void>(context: context, builder: bottomSheet,
+      isScrollControlled: true, showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: 500));
+  }
+
+  void _toggleText() => setState(() {
+    if (currentTool == Tool.textEditing) {
+      currentTool = Pen.currentPen;
+      quillFocus.value?.focusNode.unfocus();
+    } else {
+      currentTool = Tool.textEditing;
+      quillFocus.value = coreInfo.pages[currentPageIndex].quill
+        ..focusNode.requestFocus();
+    }
+  });
 
   void snackBarNeedsToSaveBeforeExiting() {
     if (!mounted) return;
@@ -1953,6 +2043,10 @@ class EditorState extends State<Editor> {
           ? ShapePen.detectedShape
           : null,
       currentSelection: () {
+        if (currentTool case final Eraser eraser) {
+          final outline = eraser.outline;
+          return outline?.pageIndex == pageIndex ? outline : null;
+        }
         if (currentTool is! Select) return null;
         final selectResult = (currentTool as Select).selectResult;
         if (selectResult.pageIndex != pageIndex) return null;
@@ -1986,52 +2080,95 @@ class EditorState extends State<Editor> {
         autosaveAfterDelay();
       }),
       insertPageAfter: insertPageAfter,
-      duplicatePage: (int pageIndex) => setState(() {
-        if (coreInfo.readOnly) return;
-        final page = coreInfo.pages[pageIndex];
-        final newPage = page.copyWith(
-          strokes: page.strokes
-              .map((stroke) => stroke.copy()..pageIndex += 1)
-              .toList(),
-          images: page.images
-              .map((image) => image.copy()..pageIndex += 1)
-              .toList(),
-          quill: QuillStruct(
-            controller: flutter_quill.QuillController(
-              document: flutter_quill.Document.fromDelta(
-                page.quill.controller.document.toDelta(),
-              ),
-              selection: const TextSelection.collapsed(offset: 0),
-            ),
-            focusNode: FocusNode(debugLabel: 'Quill Focus Node'),
-          ),
-          backgroundImage: page.backgroundImage?.copy()?..pageIndex += 1,
-        );
-        coreInfo.pages.insert(pageIndex + 1, newPage);
-        listenToQuillChanges(newPage.quill, pageIndex + 1);
-        history.recordChange(
-          HistoricPageInsert(pageIndex: pageIndex + 1, page: newPage),
-        );
-        autosaveAfterDelay();
-      }),
+      duplicatePage: duplicatePage,
       clearPage: clearPage,
-      deletePage: (int pageIndex) => setState(() {
-        if (coreInfo.readOnly) return;
-        final page = coreInfo.pages.removeAt(pageIndex);
-        createPage(pageIndex - 1);
-        history.recordChange(
-          HistoricPageDelete(pageIndex: pageIndex, page: page),
-        );
-        autosaveAfterDelay();
-      }),
+      deletePage: deletePage,
       transformationController: _transformationController,
     );
   }
+
+  EditorPage _copyPage(EditorPage page, int index, {required bool newImageIds}) {
+    final copy = page.copyWith(
+      strokes: page.strokes.map((stroke) => stroke.copy()).toList(),
+      images: page.images.map((image) {
+        final copy = image.copy();
+        if (newImageIds) copy.id = coreInfo.nextImageId++;
+        return copy;
+      }).toList(),
+      quill: QuillStruct(
+        controller: flutter_quill.QuillController(
+          document: flutter_quill.Document.fromDelta(page.quill.controller.document.toDelta()),
+          selection: const TextSelection.collapsed(offset: 0),
+        ),
+        focusNode: FocusNode(debugLabel: 'Quill Focus Node'),
+      ),
+      backgroundImage: page.backgroundImage?.copy(),
+    );
+    copy.updatePageIndex(index);
+    for (final stroke in copy.strokes) {
+      stroke.page = copy;
+    }
+    return copy;
+  }
+
+  void duplicatePage(int pageIndex) => setState(() {
+    if (!_canEdit) return;
+    final index = pageIndex + 1;
+    final newPage = _copyPage(coreInfo.pages[pageIndex], index, newImageIds: true);
+    coreInfo.pages.insert(index, newPage);
+    for (var i = index + 1; i < coreInfo.pages.length; i++) {
+      coreInfo.pages[i].updatePageIndex(i);
+    }
+    listenToQuillChanges(newPage.quill, index);
+    history.recordChange(HistoricPageInsert(pageIndex: index, page: newPage));
+    autosaveAfterDelay();
+  });
+
+  Future<void> _trashPage(int index) async {
+    if (!_canEdit || coreInfo.pages.length <= 1) return;
+    final original = coreInfo.pages[index];
+    final archived = EditorCoreInfo(
+      filePath: '${coreInfo.filePath} · 第 ${index + 1} 页',
+    )
+      ..backgroundColor = coreInfo.backgroundColor
+      ..backgroundPattern = coreInfo.backgroundPattern
+      ..lineHeight = coreInfo.lineHeight
+      ..lineThickness = coreInfo.lineThickness
+      ..nextImageId = coreInfo.nextImageId
+      ..pages.add(_copyPage(original, 0, newImageIds: false));
+    try {
+      await ReferenceNoteStorage.trashPage(archived);
+    } catch (error, stack) {
+      log.warning('Could not archive page ${index + 1}', error, stack);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('无法移入回收站')));
+      }
+      return;
+    } finally {
+      archived.dispose();
+    }
+    if (!mounted) return;
+    final current = coreInfo.pages.indexOf(original);
+    if (current != -1) deletePage(current);
+  }
+
+  void deletePage(int pageIndex) => setState(() {
+    if (coreInfo.readOnly || coreInfo.pages.length <= 1) return;
+    final page = coreInfo.pages.removeAt(pageIndex);
+    for (var i = pageIndex; i < coreInfo.pages.length; i++) {
+      coreInfo.pages[i].updatePageIndex(i);
+    }
+    history.recordChange(HistoricPageDelete(pageIndex: pageIndex, page: page));
+    autosaveAfterDelay();
+  });
 
   void insertPageAfter(int pageIndex) => setState(() {
     if (coreInfo.readOnly) return;
     final page = EditorPage();
     coreInfo.pages.insert(pageIndex + 1, page);
+    for (var i = pageIndex + 2; i < coreInfo.pages.length; i++) {
+      coreInfo.pages[i].updatePageIndex(i);
+    }
     listenToQuillChanges(page.quill, pageIndex + 1);
     history.recordChange(
       HistoricPageInsert(pageIndex: pageIndex + 1, page: page),
@@ -2108,9 +2245,12 @@ class EditorState extends State<Editor> {
 
   /// The index of the page that is currently centered on screen.
   int get currentPageIndex {
+    final visiblePage = _canvasGestureDetectorKey.currentState?.visiblePageIndex;
+    if (visiblePage != null) return _lastCurrentPageIndex = visiblePage;
     if (!mounted) return _lastCurrentPageIndex;
 
-    final screenWidth = MediaQuery.sizeOf(context).width;
+    final screenWidth = _canvasGestureDetectorKey.currentState?.containerBounds.maxWidth
+        ?? MediaQuery.sizeOf(context).width;
 
     return _lastCurrentPageIndex = getPageIndexFromScrollPosition(
       scrollY: -scrollY,
@@ -2142,6 +2282,8 @@ class EditorState extends State<Editor> {
 
   @override
   void dispose() {
+    _transformationController.removeListener(_updateOverviewIndex);
+    _pageIndex.dispose();
     unawaited(_cleanUpAsync());
 
     DynamicMaterialApp.removeFullscreenListener(_setState);
@@ -2156,7 +2298,6 @@ class EditorState extends State<Editor> {
     stows.lastFountainPenOptions.notifyListeners();
     stows.lastBallpointPenOptions.notifyListeners();
     stows.lastHighlighterOptions.notifyListeners();
-    stows.lastPencilOptions.notifyListeners();
     stows.lastShapePenOptions.notifyListeners();
 
     super.dispose();

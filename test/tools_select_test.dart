@@ -10,6 +10,20 @@ import 'package:sbn/has_size.dart';
 
 void main() {
   group('Select tool', () {
+    test('rectangle selects the full dragged area even from bottom right', () {
+      final select = Select.currentSelect..shape = .rectangle;
+      addTearDown(() {
+        select.shape = .freehand;
+        select.unselect();
+      });
+      final inside = TestImage(dstRect: const Rect.fromLTWH(20, 20, 10, 10));
+      final outside = TestImage(dstRect: const Rect.fromLTWH(60, 60, 10, 10));
+      select.onDragStart(const Offset(50, 50), 0);
+      select.onDragUpdate(const Offset(10, 10));
+      select.onDragEnd([], [inside, outside]);
+      expect(select.selectResult.images, [inside]);
+    });
+
     test('selects the right strokes', () async {
       final select = Select.currentSelect;
       final options = StrokeOptions(size: 9);

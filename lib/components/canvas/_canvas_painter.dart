@@ -11,7 +11,6 @@ import 'package:saber/components/canvas/_stroke.dart';
 import 'package:saber/data/editor/page.dart';
 import 'package:saber/data/extensions/color_extensions.dart';
 import 'package:saber/data/tools/highlighter.dart';
-import 'package:saber/data/tools/laser_pointer.dart';
 import 'package:saber/data/tools/select.dart';
 import 'package:saber/data/tools/shape_pen.dart';
 
@@ -20,7 +19,6 @@ class CanvasPainter extends CustomPainter {
     super.repaint,
     this.invert = false,
     required this.strokes,
-    required this.laserStrokes,
     required this.currentStroke,
     required this.currentSelection,
     required this.primaryColor,
@@ -34,7 +32,6 @@ class CanvasPainter extends CustomPainter {
 
   final bool invert;
   final List<Stroke> strokes;
-  final List<LaserStroke> laserStrokes;
   final Stroke? currentStroke;
   final SelectResult? currentSelection;
   final Color primaryColor;
@@ -47,11 +44,7 @@ class CanvasPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final canvasRect = Offset.zero & size;
-
-    _drawHighlighterStrokes(canvas, canvasRect);
     _drawNonHighlighterStrokes(canvas);
-    for (final stroke in laserStrokes) _drawLaserStroke(canvas, stroke);
     _drawCurrentStroke(canvas);
     _drawDetectedShape(canvas);
     _drawSelection(canvas);
@@ -60,14 +53,10 @@ class CanvasPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(CanvasPainter oldDelegate) {
-    return false ||
-        // Current stroke is being drawn, so always repaint if present
-        (currentStroke != null || oldDelegate.currentStroke != null) ||
-        // Laser strokes are always fading out, so always repaint if present
-        (laserStrokes.isNotEmpty || oldDelegate.laserStrokes.isNotEmpty) ||
-        // Check for any other changes
+    return currentStroke != null ||
+        oldDelegate.currentStroke != null ||
         invert != oldDelegate.invert ||
-        strokes.length != oldDelegate.strokes.length ||
+        strokes != oldDelegate.strokes ||
         currentSelection != oldDelegate.currentSelection ||
         primaryColor != oldDelegate.primaryColor ||
         page != oldDelegate.page ||
@@ -75,33 +64,6 @@ class CanvasPainter extends CustomPainter {
         pageIndex != oldDelegate.pageIndex ||
         totalPages != oldDelegate.totalPages ||
         currentScale != oldDelegate.currentScale;
-  }
-
-  void _drawHighlighterStrokes(Canvas canvas, Rect canvasRect) {
-    final layerPaint = Paint()
-      ..blendMode = invert ? BlendMode.lighten : BlendMode.darken
-      ..color = Colors.white.withAlpha(Highlighter.alpha);
-    bool needToRestoreCanvasLayer = false;
-
-    Color? lastColor;
-    for (final stroke in strokes) {
-      if (stroke.toolId != .highlighter) continue;
-
-      final color = stroke.color.withValues(alpha: 1).withInversion(invert);
-
-      if (color != lastColor) {
-        // new layer for each color
-        if (needToRestoreCanvasLayer) canvas.restore();
-        canvas.saveLayer(canvasRect, layerPaint);
-
-        needToRestoreCanvasLayer = true;
-        lastColor = color;
-      }
-
-      canvas.drawPath(_selectPath(stroke), Paint()..color = color);
-    }
-
-    if (needToRestoreCanvasLayer) canvas.restore();
   }
 
   void _drawNonHighlighterStrokes(Canvas canvas) {
@@ -153,11 +115,7 @@ class CanvasPainter extends CustomPainter {
   }
 
   void _drawCurrentStroke(Canvas canvas) {
-    if (currentStroke == null) return;
-
-    if (currentStroke! is LaserStroke) {
-      return _drawLaserStroke(canvas, currentStroke as LaserStroke);
-    }
+    if (currentStroke == null || currentStroke!.toolId == .highlighter) return;
 
     final color = currentStroke!.color.withInversion(invert);
     final paint = Paint();
@@ -177,20 +135,6 @@ class CanvasPainter extends CustomPainter {
     // Current stroke always uses high quality
     canvas.drawPath(currentStroke!.highQualityPath, paint);
   }
-
-  void _drawLaserStroke(Canvas canvas, LaserStroke stroke) {
-    canvas.drawPath(
-      _selectPath(stroke),
-      Paint()
-        ..color = stroke.color.withInversion(invert)
-        ..maskFilter = MaskFilter.blur(
-          BlurStyle.solid,
-          stroke.options.size * 0.4,
-        ),
-    );
-    canvas.drawPath(stroke.innerPath, Paint()..color = const Color(0xDDffffff));
-  }
-
   void _drawDetectedShape(Canvas canvas) {
     final shape = ShapePen.detectedShape;
     if (shape == null) return;
@@ -298,4 +242,130 @@ class CanvasPainter extends CustomPainter {
     < _zoomThreshold => stroke.lowQualityPath,
     _ => stroke.highQualityPath,
   };
+}
+
+/// Paints a single translucent highlight layer, between the page background
+/// (including imported PDFs) and its text and ink.
+class CanvasHighlightsPainter extends CustomPainter {
+  const new({
+    super.repaint,
+    required this.strokes,
+    required this.currentStroke,
+    required this.currentSelection,
+    required this.primaryColor,
+    required this.currentScale,
+    required this.invert,
+    this.backgroundBlendMode = .srcOver,
+  });
+
+  final List<Stroke> strokes;
+  final Stroke? currentStroke;
+  final SelectResult? currentSelection;
+  final Color primaryColor;
+  final double currentScale;
+  final bool invert;
+  final BlendMode backgroundBlendMode;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pageBounds = Offset.zero & size;
+    final clip = pageBounds.intersect(canvas.getLocalClipBounds());
+    if (clip.isEmpty) return;
+    List<({Path path, Rect bounds, Color color})>? highlights;
+    Rect? layerBounds;
+
+    void add(Stroke stroke, Path path) {
+      final bounds = path.getBounds();
+      if (!bounds.overlaps(clip)) return;
+      (highlights ??= []).add((
+        path: path,
+        bounds: bounds,
+        color: stroke.color.withValues(alpha: 1).withInversion(invert),
+      ));
+      layerBounds = layerBounds?.expandToInclude(bounds) ?? bounds;
+    }
+
+    for (final stroke in strokes) {
+      if (stroke.toolId != .highlighter || identical(stroke, currentStroke)) {
+        continue;
+      }
+      add(stroke, _selectPath(stroke));
+    }
+    final preview = currentStroke;
+    if (preview != null && preview.toolId == .highlighter) {
+      add(preview, preview.highQualityPath);
+    }
+
+    final visibleHighlights = highlights;
+    final bounds = layerBounds;
+    if (visibleHighlights != null && bounds != null) {
+      final clippedBounds = bounds.intersect(clip);
+      final needsClip = clippedBounds != bounds;
+      if (needsClip) {
+        // The saveLayer bounds are only a hint, not a clip at the paper edge.
+        canvas.save();
+        canvas.clipRect(pageBounds, doAntiAlias: false);
+      }
+      canvas.saveLayer(
+        clippedBounds,
+        Paint()
+          ..color = const Color.fromARGB(Highlighter.alpha, 255, 255, 255)
+          ..blendMode = backgroundBlendMode,
+      );
+      final paint = Paint()..blendMode = .plus;
+      for (var i = 0; i < visibleHighlights.length; i++) {
+        final highlight = visibleHighlights[i];
+        var visiblePath = highlight.path;
+        var visibleBounds = highlight.bounds;
+        // Give each covered point to its newest stroke. Removing overlaps
+        // before rasterization keeps even coincident antialiased edges from
+        // gaining opacity. Add the remaining disjoint pixel coverages.
+        for (var j = i + 1; j < visibleHighlights.length; j++) {
+          final front = visibleHighlights[j];
+          if (!visibleBounds.overlaps(front.bounds)) continue;
+          visiblePath = Path.combine(
+            .difference,
+            visiblePath,
+            front.path,
+          );
+          visibleBounds = visiblePath.getBounds();
+          if (visibleBounds.isEmpty) break;
+        }
+        if (!visibleBounds.isEmpty) {
+          canvas.drawPath(visiblePath, paint..color = highlight.color);
+        }
+      }
+      canvas.restore();
+      if (needsClip) canvas.restore();
+    }
+
+    final selection = currentSelection;
+    if (selection != null) {
+      late final outline = Paint()
+        ..color = primaryColor
+        ..style = .stroke
+        ..strokeWidth = 2;
+      for (final stroke in selection.strokes) {
+        if (stroke.toolId == .highlighter) {
+          canvas.drawPath(_selectPath(stroke), outline);
+        }
+      }
+    }
+  }
+
+  Path _selectPath(Stroke stroke) =>
+      currentScale < CanvasPainter._zoomThreshold
+      ? stroke.lowQualityPath
+      : stroke.highQualityPath;
+
+  @override
+  bool shouldRepaint(CanvasHighlightsPainter oldDelegate) =>
+      currentStroke?.toolId == .highlighter ||
+      oldDelegate.currentStroke?.toolId == .highlighter ||
+      strokes != oldDelegate.strokes ||
+      currentSelection != oldDelegate.currentSelection ||
+      primaryColor != oldDelegate.primaryColor ||
+      currentScale != oldDelegate.currentScale ||
+      invert != oldDelegate.invert ||
+      backgroundBlendMode != oldDelegate.backgroundBlendMode;
 }

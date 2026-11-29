@@ -52,16 +52,12 @@ class Canvas extends StatelessWidget {
       case ToolId.ballpointPen:
         return OnyxStrokeStyle.pen;
       case ToolId.highlighter:
-        return OnyxStrokeStyle.marker;
-      case ToolId.pencil:
-        return OnyxStrokeStyle.pencil;
+        return OnyxStrokeStyle.disabled;
       case ToolId.shapePen:
         return OnyxStrokeStyle.disabled;
       case ToolId.eraser:
         return OnyxStrokeStyle.disabled;
       case ToolId.select:
-        return OnyxStrokeStyle.pen;
-      case ToolId.laserPointer:
         return OnyxStrokeStyle.pen;
       default:
         return OnyxStrokeStyle.disabled;

@@ -12,12 +12,15 @@ class Highlighter extends Pen {
         sizeMax: 100,
         sizeStep: 10,
         icon: highlighterIcon,
-        options: stows.lastHighlighterOptions.value,
+        options: stows.lastHighlighterOptions.value.copyWith(
+          simulatePressure: false,
+        ),
         pressureEnabled: false,
         color: Colors.yellow.withAlpha(Highlighter.alpha),
         toolId: .highlighter,
       );
 
+  /// Applied once to the combined coverage, not to each individual stroke.
   static const alpha = 100;
 
   static var currentHighlighter = Highlighter();

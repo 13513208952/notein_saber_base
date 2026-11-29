@@ -1,299 +1,186 @@
-import 'dart:async';
-
-import 'package:animations/animations.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:saber/components/canvas/_stroke.dart';
-import 'package:saber/components/canvas/inner_canvas.dart';
-import 'package:saber/components/canvas/invert_widget.dart';
+import 'package:flutter/material.dart';
+import 'package:saber/components/home/reference_home_style.dart';
+import 'package:saber/components/home/reference_note_creation.dart';
+import 'package:saber/components/home/reference_note_storage.dart';
 import 'package:saber/components/home/sync_indicator.dart';
-import 'package:saber/data/constants.dart';
-import 'package:saber/data/extensions/color_extensions.dart';
-import 'package:saber/data/file_manager/file_manager.dart';
-import 'package:saber/data/is_this_a_test.dart';
-import 'package:saber/data/prefs.dart';
-import 'package:saber/data/routes.dart';
-import 'package:saber/i18n/strings.g.dart';
-import 'package:saber/pages/editor/editor.dart';
 
-class PreviewCard extends StatefulWidget {
-  new({
-    required this.filePath,
-    required this.toggleSelection,
-    required this.selected,
-    required this.isAnythingSelected,
-  }) : super(key: ValueKey('PreviewCard$filePath'));
+class PreviewCard extends StatelessWidget {
+  const PreviewCard({
+    super.key,
+    required this.name,
+    required this.list,
+    required this.onOpen,
+    required this.onMore,
+    this.onSelect,
+    this.selected = false,
+    this.selecting = false,
+    this.document,
+    this.folderColor,
+  });
 
-  final String filePath;
-  final bool selected;
-  final bool isAnythingSelected;
-  final void Function(String, bool) toggleSelection;
-
-  @override
-  State<PreviewCard> createState() => _PreviewCardState();
-}
-
-class _PreviewCardState extends State<PreviewCard> {
-  final expanded = ValueNotifier(false);
-  final thumbnail = _ThumbnailState();
-
-  @override
-  void initState() {
-    fileWriteSubscription = FileManager.fileWriteStream.stream.listen(
-      fileWriteListener,
-    );
-
-    expanded.value = widget.selected;
-    super.initState();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-
-    final imageFile = FileManager.getFile(
-      '${widget.filePath}${Editor.extension}.p',
-    );
-    if (isThisATest) {
-      // Avoid FileImages in tests
-      thumbnail.image = imageFile.existsSync()
-          ? MemoryImage(imageFile.readAsBytesSync())
-          : null;
-    } else {
-      thumbnail.image = FileImage(imageFile);
-    }
-  }
-
-  StreamSubscription? fileWriteSubscription;
-  void fileWriteListener(FileOperation event) {
-    if (event.filePath != widget.filePath) return;
-    if (event.type == .delete) {
-      thumbnail.image = null;
-    } else if (event.type == .write) {
-      thumbnail.image?.evict();
-      thumbnail.markAsChanged();
-    } else {
-      throw Exception('Unknown file operation type: ${event.type}');
-    }
-  }
-
-  void _toggleCardSelection() {
-    expanded.value = !expanded.value;
-    widget.toggleSelection(widget.filePath, expanded.value);
-  }
-
-  Timer? _refreshThumbnailTimer;
-  void _refreshThumbnailAfterDelay() {
-    _refreshThumbnailTimer?.cancel();
-    _refreshThumbnailTimer = Timer(const Duration(milliseconds: 500), () {
-      thumbnail.image?.evict();
-      thumbnail.markAsChanged();
-    });
-  }
+  final String name;
+  final bool list, selecting, selected;
+  final VoidCallback? onOpen, onSelect;
+  final ValueChanged<BuildContext> onMore;
+  final ReferenceDocument? document;
+  final Color? folderColor;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    final transitionDuration = Duration(
-      milliseconds: disableAnimations ? 0 : 300,
+    final note = document;
+    final pageCount = note?.pages;
+    final date = note?.created;
+    final metadata = [
+      if (pageCount != null)
+        Text(Localizations.localeOf(context).languageCode == 'zh'
+            ? '$pageCount页'
+            : '$pageCount ${pageCount == 1 ? 'page' : 'pages'}'),
+      if (date != null) Text(MaterialLocalizations.of(context).formatCompactDate(date)),
+    ];
+    final title = Text(name, maxLines: 1, overflow: TextOverflow.ellipsis);
+    final more = Builder(builder: (anchor) => IconButton(
+      tooltip: homeLabel(anchor, 'More actions for $name', '$name · 更多操作'),
+      onPressed: () => onMore(anchor),
+      icon: const Icon(Icons.more_horiz, size: 21),
+    ));
+    final checkbox = Checkbox(
+      value: selected,
+      visualDensity: VisualDensity.compact,
+      onChanged: (_) => onSelect?.call(),
     );
-    final invert = theme.brightness == .dark && stows.editorAutoInvert.value;
-
-    final borderWidth = MediaQuery.highContrastOf(context)
-        ? kSaberBorderWidthAccessible
-        : kSaberBorderWidthInaccessible;
-
-    final Widget card = MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: widget.isAnythingSelected ? _toggleCardSelection : null,
-        onSecondaryTap: _toggleCardSelection,
-        onLongPress: _toggleCardSelection,
-        child: Column(
-          mainAxisSize: stows.homeLayout.value.fillVertical ? .max : .min,
-          children: [
-            Flexible(
-              fit: stows.homeLayout.value.fillVertical ? .tight : .loose,
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    top: kSaberCardRadius,
-                    left: borderWidth,
-                    right: borderWidth,
-                    child: ColoredBox(
-                      color: InnerCanvas.defaultBackgroundColor.withInversion(
-                        invert,
+    final cover = _Cover(document: note, folderColor: folderColor);
+    final style = DefaultTextStyle.of(context).style.copyWith(color: homeMuted, fontSize: 12);
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(6),
+      side: selected ? const BorderSide(color: homeAccent) : BorderSide.none,
+    );
+    return Builder(builder: (anchor) => Semantics(
+      selected: selecting ? selected : null,
+      child: Material(
+        color: selected ? const Color(0xff23303a) : Colors.transparent,
+        shape: shape,
+        child: InkWell(
+          customBorder: shape,
+          onTap: selecting ? onSelect : onOpen,
+          onLongPress: onSelect,
+          onSecondaryTap: () => onMore(anchor),
+          child: list
+              ? Container(
+                  decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: homeDivider))),
+                  padding: const EdgeInsets.only(left: 8, top: 8, bottom: 8),
+                  child: Row(children: [
+                    if (selecting && onSelect != null) checkbox,
+                    SizedBox(width: 34, height: 48, child: cover),
+                    const SizedBox(width: 14),
+                    Expanded(child: title),
+                    if (metadata.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: DefaultTextStyle(
+                          style: style,
+                          child: Wrap(spacing: 16, runSpacing: 3, alignment: WrapAlignment.end, children: metadata),
+                        ),
                       ),
+                    if (!selecting || onSelect == null) more,
+                  ]),
+                )
+              : Column(children: [
+                  Expanded(
+                    child: Stack(
+                      children: [
+                        Align(
+                          alignment: Alignment.bottomCenter,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 126, maxHeight: 178),
+                            child: AspectRatio(aspectRatio: 126 / 178, child: cover),
+                          ),
+                        ),
+                        if (selecting && onSelect != null)
+                          PositionedDirectional(top: 0, start: 0, child: checkbox),
+                      ],
                     ),
                   ),
-                  ListenableBuilder(
-                    listenable: thumbnail,
-                    builder: (context, _) => AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 300),
-                      child: ConstrainedBox(
-                        key: ValueKey(thumbnail.updateCount),
-                        constraints: const BoxConstraints(
-                          minWidth: double.infinity,
-                          minHeight: 100,
-                        ),
+                  Padding(padding: const EdgeInsets.fromLTRB(7, 12, 7, 0), child: title),
+                  SizedBox(
+                    height: 40,
+                    child: Row(children: [
+                      Expanded(
                         child: Padding(
-                          padding: EdgeInsets.only(
-                            top: borderWidth,
-                            left: borderWidth,
-                            right: borderWidth,
-                          ),
-                          child: ClipRRect(
-                            borderRadius: .only(
-                              topLeft: .circular(
-                                kSaberCardRadius - borderWidth,
-                              ),
-                              topRight: .circular(
-                                kSaberCardRadius - borderWidth,
-                              ),
-                            ),
-                            child: InvertWidget(
-                              invert: invert,
-                              child: thumbnail.doesImageExist
-                                  ? Image(
-                                      image: thumbnail.image!,
-                                      alignment: .topCenter,
-                                      fit: .cover,
-                                    )
-                                  : const _FallbackThumbnail(),
-                            ),
-                          ),
+                          padding: const EdgeInsets.only(left: 5),
+                          child: DefaultTextStyle(style: style, child: Wrap(
+                            spacing: 8,
+                            runSpacing: 2,
+                            alignment: metadata.length == 1 ? WrapAlignment.center : WrapAlignment.spaceBetween,
+                            children: metadata,
+                          )),
                         ),
                       ),
-                    ),
+                      if (!selecting || onSelect == null) more,
+                    ]),
                   ),
-                  Positioned.fill(
-                    left: -1,
-                    top: -1,
-                    right: -1,
-                    bottom: -1,
-                    child: ValueListenableBuilder(
-                      valueListenable: expanded,
-                      builder: (context, expanded, child) => AnimatedOpacity(
-                        opacity: expanded ? 1 : 0,
-                        duration: const Duration(milliseconds: 200),
-                        child: IgnorePointer(
-                          ignoring: !expanded,
-                          child: child!,
-                        ),
-                      ),
-                      child: GestureDetector(
-                        onTap: _toggleCardSelection,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: .topCenter,
-                              end: .bottomCenter,
-                              colors: [
-                                colorScheme.surface.withValues(alpha: 0.2),
-                                colorScheme.surface.withValues(alpha: 0.8),
-                                colorScheme.surface.withValues(alpha: 1),
-                              ],
-                            ),
-                          ),
-                          child: ColoredBox(
-                            color: colorScheme.primary.withValues(alpha: 0.05),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  SyncIndicator(filePath: widget.filePath),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const .all(8),
-              child: Text(
-                widget.filePath.substring(widget.filePath.lastIndexOf('/') + 1),
-                maxLines: 2,
-                overflow: .ellipsis,
-              ),
-            ),
-          ],
+                ]),
         ),
       ),
-    );
-
-    return ValueListenableBuilder(
-      valueListenable: expanded,
-      builder: (context, expanded, _) {
-        return OpenContainer(
-          clipBehavior: Clip.none,
-          closedColor: colorScheme.surface,
-          closedShape: RoundedRectangleBorder(
-            side: BorderSide(
-              color: expanded
-                  ? colorScheme.primary
-                  : colorScheme.onSurface.withValues(alpha: 0.12),
-              width: borderWidth,
-            ),
-            borderRadius: const .all(.circular(kSaberCardRadius)),
-          ),
-          closedElevation: 0,
-          closedBuilder: (context, action) => card,
-          openColor: colorScheme.surface,
-          openBuilder: (context, action) => Editor(path: widget.filePath),
-          transitionDuration: transitionDuration,
-          routeSettings: RouteSettings(
-            name: RoutePaths.editFilePath(widget.filePath),
-          ),
-          onClosed: (_) => _refreshThumbnailAfterDelay(),
-        );
-      },
-    );
-  }
-
-  @override
-  void dispose() {
-    _refreshThumbnailTimer?.cancel();
-    fileWriteSubscription?.cancel();
-    super.dispose();
+    ));
   }
 }
 
-class const _FallbackThumbnail() extends StatelessWidget {
+class _Cover extends StatelessWidget {
+  const _Cover({this.document, this.folderColor});
+
+  final ReferenceDocument? document;
+  final Color? folderColor;
+
   @override
   Widget build(BuildContext context) {
-    return ColoredBox(
-      color: InnerCanvas.defaultBackgroundColor,
-      child: Center(
-        child: Text(
-          t.home.noPreviewAvailable,
-          style: TextTheme.of(context).bodyMedium?.copyWith(
-            color: Stroke.defaultColor.withValues(alpha: 0.7),
-            fontStyle: FontStyle.italic,
+    final note = document;
+    if (note == null) {
+      return LayoutBuilder(builder: (context, constraints) => ClipRRect(
+        borderRadius: BorderRadius.circular(3),
+        child: ColoredBox(
+          color: const Color(0xff323745),
+          child: Icon(
+            Icons.folder_outlined,
+            size: constraints.maxWidth * .53,
+            color: folderColor ?? const Color(0xffc9d9ee),
           ),
-          textAlign: .center,
         ),
-      ),
-    );
+      ));
+    }
+    final cover = note.cover;
+    final preview = note.preview;
+    final fallback = HomePaperPreview(color: note.color ?? homePaper, pattern: note.pattern);
+    return Stack(fit: StackFit.expand, children: [
+      if (cover != null)
+        ClipRRect(borderRadius: BorderRadius.circular(3), child: ColoredBox(color: cover))
+      else if (preview != null)
+        ClipRRect(
+          borderRadius: BorderRadius.circular(3),
+          child: ColoredBox(
+            color: note.color ?? homePaper,
+            child: Image.file(
+              preview,
+              key: ObjectKey(note),
+              fit: BoxFit.cover,
+              alignment: Alignment.topCenter,
+              cacheWidth: 320,
+              excludeFromSemantics: true,
+              errorBuilder: (_, _, _) => fallback,
+            ),
+          ),
+        )
+      else
+        fallback,
+      if (note.pdf)
+        const PositionedDirectional(
+          bottom: 3,
+          start: 3,
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: Color(0xff783e31), borderRadius: BorderRadius.all(Radius.circular(3))),
+            child: Padding(padding: EdgeInsets.symmetric(horizontal: 3, vertical: 2), child: Text('PDF', style: TextStyle(fontSize: 9, color: Colors.white))),
+          ),
+        ),
+      if (!note.inTrash) SyncIndicator(filePath: note.path),
+    ]);
   }
-}
-
-class _ThumbnailState extends ChangeNotifier {
-  var updateCount = 0;
-  ImageProvider? _image;
-
-  void markAsChanged() {
-    ++updateCount;
-    notifyListeners();
-  }
-
-  ImageProvider? get image => _image;
-  set image(ImageProvider? image) {
-    _image = image;
-    markAsChanged();
-  }
-
-  bool get doesImageExist => switch (image) {
-    (final FileImage fileImage) => fileImage.file.existsSync(),
-    null => false,
-    _ => true,
-  };
 }

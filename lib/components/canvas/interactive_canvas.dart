@@ -10,6 +10,7 @@ library;
 
 // ignore_for_file: omit_obvious_property_types
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show clampDouble;
@@ -40,6 +41,9 @@ class InteractiveCanvasViewer extends StatefulWidget {
     this.isDrawGesture,
     this.interactionEndFrictionCoefficient = kDrag,
     this.onInteractionEnd,
+    this.panBounds,
+    this.onVerticalPanUpdate,
+    this.onVerticalPanEnd,
     this.onDrawEnd,
     this.onDrawStart,
     this.onDrawUpdate,
@@ -87,6 +91,9 @@ class InteractiveCanvasViewer extends StatefulWidget {
     this.isDrawGesture,
     this.interactionEndFrictionCoefficient = kDrag,
     this.onInteractionEnd,
+    this.panBounds,
+    this.onVerticalPanUpdate,
+    this.onVerticalPanEnd,
     this.onDrawEnd,
     this.onDrawStart,
     this.onDrawUpdate,
@@ -340,6 +347,18 @@ class InteractiveCanvasViewer extends StatefulWidget {
   /// Called when any gesture ends.
   final GestureScaleEndCallback? onInteractionEnd;
 
+  /// Optional translation limits in viewport pixels, resolved using the
+  /// transform before the operation and the scale after it.
+  final Rect Function(Matrix4 before, double scale, Size viewport)? panBounds;
+
+  /// Reports unconsumed vertical motion in viewport pixels during a direct
+  /// pan or wheel scroll, including zero when that motion is fully consumed.
+  final ValueChanged<double>? onVerticalPanUpdate;
+
+  /// Returns whether releasing the gesture was handled and should not fling.
+  /// The first argument is false if the gesture was cancelled or became a pinch.
+  final bool Function(bool commit, bool wheel)? onVerticalPanEnd;
+
   /// A [TransformationController] for the transformation performed on the
   /// child.
   ///
@@ -499,6 +518,12 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
   double? _rotationStart = 0; // Rotation at start of rotation gesture.
   double _currentRotation = 0; // Rotation of _transformationController.value.
   _GestureType? _gestureType;
+  Matrix4? _animationTransform;
+  Timer? _wheelPanTimer;
+  bool _reportPan = false;
+  bool _hadDirectPan = false;
+  bool _panCancelled = false;
+  bool _trackpadPan = false;
 
   // -TODO(justinmc): Add rotateEnabled parameter to the widget and remove this
   // hardcoded value when the rotation feature is implemented.
@@ -547,7 +572,51 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
 
   // Return a new matrix representing the given matrix after applying the given
   // translation.
-  Matrix4 _matrixTranslate(Matrix4 matrix, Offset translation) {
+  Matrix4 _matrixTranslate(
+    Matrix4 matrix,
+    Offset translation, {
+    Matrix4? beforeScale,
+    bool reportPan = false,
+    bool wheelPan = false,
+  }) {
+    final panBounds = widget.panBounds;
+    if (panBounds != null) {
+      final scale = matrix.getMaxScaleOnAxis();
+      final bounds = panBounds(beforeScale ?? matrix, scale, _viewport.size);
+      final oldX = matrix.entry(0, 3);
+      final oldY = matrix.entry(1, 3);
+      final dx =
+          widget.panAxis == .vertical ||
+              (widget.panAxis == .aligned && _currentAxis == .vertical)
+          ? 0.0
+          : translation.dx * scale;
+      final dy =
+          widget.panAxis == .horizontal ||
+              (widget.panAxis == .aligned && _currentAxis == .horizontal)
+          ? 0.0
+          : translation.dy * scale;
+      final x = clampDouble(oldX + dx, bounds.left, bounds.right);
+      final y = clampDouble(oldY + dy, bounds.top, bounds.bottom);
+      if (reportPan && dy != 0) {
+        final edge = clampDouble(oldY, bounds.top, bounds.bottom);
+        final requested = edge + dy;
+        final overscroll =
+            requested - clampDouble(requested, bounds.top, bounds.bottom);
+        widget.onVerticalPanUpdate?.call(overscroll);
+        if (wheelPan) {
+          _wheelPanTimer?.cancel();
+          _wheelPanTimer = overscroll.abs() < .001
+              ? null
+              : Timer(
+                  const Duration(milliseconds: 145),
+                  () => _finishWheelPan(commit: true),
+                );
+        }
+      }
+      if (x == oldX && y == oldY) return matrix;
+      return matrix.clone()..leftTranslateByDouble(x - oldX, y - oldY, 0, 1);
+    }
+
     if (translation == .zero) {
       return matrix.clone();
     }
@@ -667,7 +736,7 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
       // inside the boundaries (in either direction).
       math.max(
         _viewport.width / _boundaryRect.width,
-        _viewport.height / _boundaryRect.height,
+        widget.panBounds == null ? _viewport.height / _boundaryRect.height : 0,
       ),
     );
     final double clampedTotalScale = clampDouble(
@@ -720,21 +789,36 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
 
   bool isCurrentGestureADrawGesture = false;
 
+  void _stopAnimations() {
+    _animation?.removeListener(_handleInertiaAnimation);
+    _scaleAnimation?.removeListener(_handleScaleAnimation);
+    _animation = null;
+    _scaleAnimation = null;
+    _animationTransform = null;
+    _controller.reset();
+    _scaleController.reset();
+  }
+
+  void _finishWheelPan({required bool commit}) {
+    if (_wheelPanTimer == null) return;
+    _wheelPanTimer!.cancel();
+    _wheelPanTimer = null;
+    widget.onVerticalPanEnd?.call(commit, true);
+  }
+
+  void _cancelPointer(PointerCancelEvent event) {
+    _panCancelled = true;
+  }
+
   // Handle the start of a gesture. All of pan, scale, and rotate are handled
   // with GestureDetector's scale gesture.
   void _onScaleStart(ScaleStartDetails details) {
-    if (_controller.isAnimating) {
-      _controller.stop();
-      _controller.reset();
-      _animation?.removeListener(_handleInertiaAnimation);
-      _animation = null;
-    }
-    if (_scaleController.isAnimating) {
-      _scaleController.stop();
-      _scaleController.reset();
-      _scaleAnimation?.removeListener(_handleScaleAnimation);
-      _scaleAnimation = null;
-    }
+    _stopAnimations();
+    _finishWheelPan(commit: false);
+    _trackpadPan = details.kind == PointerDeviceKind.trackpad;
+    _reportPan = details.pointerCount == 1 || _trackpadPan;
+    _hadDirectPan = false;
+    _panCancelled = false;
 
     _gestureType = null;
     _currentAxis = null;
@@ -753,6 +837,7 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
   void _onScaleUpdate(ScaleUpdateDetails details) {
     final double scale = _transformer.value.getMaxScaleOnAxis();
     _scaleAnimationFocalPoint = details.localFocalPoint;
+    if (!_trackpadPan && details.pointerCount != 1) _reportPan = false;
     final Offset focalPointScene = _transformer.toScene(
       details.localFocalPoint,
     );
@@ -772,6 +857,12 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
 
     switch (_gestureType!) {
       case _GestureType.scale:
+        _reportPan = false;
+        if (_hadDirectPan) {
+          widget.onVerticalPanEnd?.call(false, false);
+          _hadDirectPan = false;
+        }
+        final beforeScale = _transformer.value;
         assert(_scaleStart != null);
         // details.scale gives us the amount to change the scale as of the
         // start of this gesture, so calculate the amount to scale as of the
@@ -790,6 +881,7 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         _transformer.value = _matrixTranslate(
           _transformer.value,
           focalPointSceneScaled - _referenceFocalPoint!,
+          beforeScale: beforeScale,
         );
 
         // details.localFocalPoint should now be at the same location as the
@@ -833,9 +925,12 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
           // focal point before and after the movement.
           final Offset translationChange =
               focalPointScene - _referenceFocalPoint!;
+          final reportPan = _reportPan && widget.onVerticalPanUpdate != null;
+          _hadDirectPan |= reportPan;
           _transformer.value = _matrixTranslate(
             _transformer.value,
             translationChange,
+            reportPan: reportPan,
           );
           _referenceFocalPoint = _transformer.toScene(details.localFocalPoint);
         }
@@ -846,6 +941,7 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
   // are handled with GestureDetector's scale gesture.
   void _onScaleEnd(ScaleEndDetails details) {
     widget.onInteractionEnd?.call(details);
+    _referenceFocalPoint = null;
 
     if (isCurrentGestureADrawGesture) {
       isCurrentGestureADrawGesture = false;
@@ -854,12 +950,20 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
 
     _scaleStart = null;
     _rotationStart = null;
-    _referenceFocalPoint = null;
 
-    _animation?.removeListener(_handleInertiaAnimation);
-    _scaleAnimation?.removeListener(_handleScaleAnimation);
-    _controller.reset();
-    _scaleController.reset();
+    _stopAnimations();
+    final handled =
+        _hadDirectPan &&
+        (widget.onVerticalPanEnd?.call(
+              _reportPan && !_panCancelled && details.pointerCount == 0,
+              false,
+            ) ??
+            false);
+    _hadDirectPan = false;
+    if (handled) {
+      _currentAxis = null;
+      return;
+    }
 
     if (!_gestureIsSupported(_gestureType)) {
       _currentAxis = null;
@@ -897,6 +1001,7 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         ).chain(CurveTween(curve: Curves.decelerate)).animate(_controller);
         _controller.duration = Duration(milliseconds: (tFinal * 1000).round());
         _animation!.addListener(_handleInertiaAnimation);
+        _animationTransform = _transformer.value;
         _controller.forward();
       case _GestureType.scale:
         if (details.scaleVelocity.abs() < 0.1) {
@@ -922,6 +1027,7 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
           milliseconds: (tFinal * 1000).round(),
         );
         _scaleAnimation!.addListener(_handleScaleAnimation);
+        _animationTransform = _transformer.value;
         _scaleController.forward();
       case _GestureType.rotate || null:
         break;
@@ -938,6 +1044,8 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
           !HardwareKeyboard.instance.isMetaPressed) {
         // Scroll without Ctrl pressed, so treat it as a pan.
         if (!_gestureIsSupported(_GestureType.pan)) return;
+        _stopAnimations();
+        _currentAxis = null;
 
         final Offset localDelta = PointerEvent.transformDeltaViaPositions(
           untransformedEndPosition: global + event.scrollDelta,
@@ -950,10 +1058,14 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         final Offset newFocalPointScene = _transformer.toScene(
           local - localDelta,
         );
+        final reportPan =
+            widget.onVerticalPanUpdate != null && _referenceFocalPoint == null;
 
         _transformer.value = _matrixTranslate(
           _transformer.value,
           newFocalPointScene - focalPointScene,
+          reportPan: reportPan,
+          wheelPan: true,
         );
 
         return;
@@ -970,6 +1082,10 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
     }
 
     if (!_gestureIsSupported(_GestureType.scale)) return;
+    _finishWheelPan(commit: false);
+    _stopAnimations();
+    _currentAxis = null;
+    final beforeScale = _transformer.value;
 
     final Offset focalPointScene = _transformer.toScene(local);
 
@@ -981,16 +1097,16 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
     _transformer.value = _matrixTranslate(
       _transformer.value,
       focalPointSceneScaled - focalPointScene,
+      beforeScale: beforeScale,
     );
   }
 
   // Handle inertia drag animation.
   void _handleInertiaAnimation() {
-    if (!_controller.isAnimating) {
+    if (!_controller.isAnimating ||
+        !identical(_animationTransform, _transformer.value)) {
       _currentAxis = null;
-      _animation?.removeListener(_handleInertiaAnimation);
-      _animation = null;
-      _controller.reset();
+      _stopAnimations();
       return;
     }
     // Translate such that the resulting translation is _animation.value.
@@ -1001,17 +1117,18 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
       _transformer.toScene(_animation!.value) -
           _transformer.toScene(translation),
     );
+    _animationTransform = _transformer.value;
   }
 
   // Handle inertia scale animation.
   void _handleScaleAnimation() {
-    if (!_scaleController.isAnimating) {
+    if (!_scaleController.isAnimating ||
+        !identical(_animationTransform, _transformer.value)) {
       _currentAxis = null;
-      _scaleAnimation?.removeListener(_handleScaleAnimation);
-      _scaleAnimation = null;
-      _scaleController.reset();
+      _stopAnimations();
       return;
     }
+    final beforeScale = _transformer.value;
     final double desiredScale = _scaleAnimation!.value;
     final double scaleChange =
         desiredScale / _transformer.value.getMaxScaleOnAxis();
@@ -1030,7 +1147,9 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
     _transformer.value = _matrixTranslate(
       _transformer.value,
       focalPointSceneScaled - referenceFocalPoint,
+      beforeScale: beforeScale,
     );
+    _animationTransform = _transformer.value;
   }
 
   void _handleTransformation() {
@@ -1067,6 +1186,7 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
 
   @override
   void dispose() {
+    _wheelPanTimer?.cancel();
     _controller.dispose();
     _scaleController.dispose();
     _transformer.removeListener(_handleTransformation);
@@ -1113,7 +1233,9 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
 
     return Listener(
       key: _parentKey,
+      onPointerDown: (_) => _finishWheelPan(commit: false),
       onPointerSignal: _receivedPointerSignal,
+      onPointerCancel: _cancelPointer,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque, // Necessary when panning off screen.
         onScaleEnd: _onScaleEnd,

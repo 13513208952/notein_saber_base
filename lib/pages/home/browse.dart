@@ -1,32 +1,49 @@
 import 'dart:async';
 
-import 'package:collapsible/collapsible.dart';
-import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
-import 'package:saber/components/home/delete_note_button.dart';
-import 'package:saber/components/home/export_note_button.dart';
-import 'package:saber/components/home/grid_folders.dart';
 import 'package:saber/components/home/home_layout_button.dart';
-import 'package:saber/components/home/masonry_files.dart';
-import 'package:saber/components/home/move_note_button.dart';
-import 'package:saber/components/home/new_note_button.dart';
-import 'package:saber/components/home/no_files.dart';
-import 'package:saber/components/home/path_components.dart';
-import 'package:saber/components/home/rename_note_button.dart';
-import 'package:saber/components/home/sort_button.dart';
+import 'package:saber/components/home/preview_card.dart';
+import 'package:saber/components/home/reference_home_style.dart';
+import 'package:saber/components/home/reference_note_actions.dart';
+import 'package:saber/components/home/reference_note_creation.dart';
+import 'package:saber/components/home/reference_note_storage.dart';
 import 'package:saber/components/home/syncing_button.dart';
-import 'package:saber/components/theming/saber_theme.dart';
+import 'package:saber/components/settings/reference_settings.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/data/routes.dart';
 import 'package:saber/i18n/strings.g.dart';
+import 'package:saber/pages/editor/editor.dart';
+import 'package:saber/pages/home/recent_notes.dart';
 
-class BrowsePage extends StatefulHookWidget {
-  const new({super.key, String? path}) : initialPath = path;
+enum _LibraryView { all, recent, favorites, trash, tag }
+enum _Category { all, pdf, notes, folders }
 
-  final String? initialPath;
+enum _Sort {
+  createdNewest,
+  createdOldest,
+  modifiedNewest,
+  modifiedOldest,
+  nameAscending,
+  nameDescending;
+
+  String label(BuildContext context) => switch (this) {
+    createdNewest => homeLabel(context, 'Date created (newest)', '创建日期（最近）'),
+    createdOldest => homeLabel(context, 'Date created (oldest)', '创建日期（最早）'),
+    modifiedNewest => homeLabel(context, 'Date modified (newest)', '修改日期（最近）'),
+    modifiedOldest => homeLabel(context, 'Date modified (oldest)', '修改日期（最早）'),
+    nameAscending => homeLabel(context, 'Name (A–Z)', '名称（A-Z）'),
+    nameDescending => homeLabel(context, 'Name (Z–A)', '名称（Z-A）'),
+  };
+}
+
+class BrowsePage extends StatefulWidget {
+  const BrowsePage({super.key, this.path, this.showRecent = false});
+
+  final String? path;
+  final bool showRecent;
 
   @visibleForTesting
   static DirectoryChildren? overrideChildren;
@@ -36,205 +53,703 @@ class BrowsePage extends StatefulHookWidget {
 }
 
 class _BrowsePageState extends State<BrowsePage> {
-  DirectoryChildren? children;
+  final _key = GlobalKey<ScaffoldState>();
+  final _query = TextEditingController();
+  final _scroll = ScrollController();
+  final _selected = <String>{};
+  final _documents = <String, ReferenceDocument>{};
+  late String _folder = _normalize(widget.path);
+  late _LibraryView _view = widget.showRecent ? _LibraryView.recent : _LibraryView.all;
+  _Category _category = _Category.all;
+  List<ReferenceDocument> _notes = const [];
+  List<String> _folders = const [];
+  bool _loaded = false;
+  bool _loadFailed = false;
+  bool _searching = false;
+  bool _selecting = false;
+  bool _showTags = true;
+  int? _color;
+  String? _tag;
+  /// Each refresh publishes only if its route and data are still current.
+  int _generation = 0;
+  StreamSubscription<FileOperation>? _writes;
+  Timer? _refreshTimer;
 
-  String? path;
-
-  final ValueNotifier<List<String>> selectedFiles = ValueNotifier([]);
+  String _normalize(String? path) => p.posix.normalize(
+    path != null && path.startsWith('/') ? path : '/${path ?? ''}',
+  );
 
   @override
   void initState() {
-    path = widget.initialPath;
-
-    findChildrenOfPath();
-    fileWriteSubscription = FileManager.fileWriteStream.stream.listen(
-      fileWriteListener,
-    );
-    selectedFiles.addListener(_setState);
-
     super.initState();
+    _writes = FileManager.fileWriteStream.stream.listen(_fileChanged);
+    stows.recentFiles.addListener(_recentChanged);
+    stows.homeLayout.addListener(_layoutChanged);
+    ReferenceNoteStorage.changes.addListener(_scheduleRefresh);
+    _refresh();
+    unawaited(repairRecentlyImportedNotes());
+  }
+
+  @override
+  void didUpdateWidget(BrowsePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final path = _normalize(widget.path);
+    if (path != _folder) _openFolder(path, updateRoute: false);
   }
 
   @override
   void dispose() {
-    selectedFiles.removeListener(_setState);
-    fileWriteSubscription?.cancel();
+    _writes?.cancel();
+    _refreshTimer?.cancel();
+    stows.recentFiles.removeListener(_recentChanged);
+    stows.homeLayout.removeListener(_layoutChanged);
+    ReferenceNoteStorage.changes.removeListener(_scheduleRefresh);
+    _query.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
-  StreamSubscription? fileWriteSubscription;
-  void fileWriteListener(FileOperation event) {
-    if (!event.filePath.startsWith(path ?? '/')) return;
-    findChildrenOfPath(fromFileListener: true);
+  void _layoutChanged() => setState(() {});
+
+  void _recentChanged() {
+    if (_view == _LibraryView.recent) _scheduleRefresh();
   }
 
-  void _setState() => setState(() {});
-
-  Future findChildrenOfPath({bool fromFileListener = false}) async {
-    if (!mounted) return;
-
-    if (fromFileListener) {
-      // don't refresh if we're not on the home page
-      final location = GoRouterState.of(context).uri.toString();
-      if (!location.startsWith(RoutePaths.prefixOfHome)) return;
+  void _fileChanged(FileOperation operation) {
+    var path = operation.filePath;
+    if (!path.startsWith('/')) return;
+    if (FileManager.assetFileRegex.hasMatch(path)) {
+      if (!path.endsWith('.p')) return;
+      final owner = path.substring(0, path.lastIndexOf('.'));
+      final extension = owner.endsWith(Editor.extension) ? Editor.extension : Editor.extensionOldJson;
+      final image = ResizeImage.resizeIfNeeded(320, null, FileImage(FileManager.getFile(path)));
+      unawaited(image.evict());
+      path = owner.substring(0, owner.length - extension.length);
     }
-
-    children =
-        BrowsePage.overrideChildren ??
-        await FileManager.getChildrenOfDirectory(
-          path ?? '/',
-          sortMetric: stows.browseSortMetric.value,
-        );
-
-    if (mounted) setState(() {});
+    _documents.remove(path);
+    if (_view == _LibraryView.all && p.posix.dirname(path) != _folder) return;
+    _scheduleRefresh();
   }
 
-  void onDirectoryTap(String folder) {
-    selectedFiles.value = [];
-    if (folder == '..') {
-      path = p.dirname(path ?? '/');
-      if (path == '/') path = null;
+  void _scheduleRefresh() {
+    _generation++;
+    _refreshTimer?.cancel();
+    _refreshTimer = Timer(const Duration(milliseconds: 48), _refresh);
+  }
+
+  Future<ReferenceDocument> _loadNote(String path) async =>
+      _documents[path] ?? await ReferenceDocument.load(path);
+
+  Future<List<ReferenceDocument>> _loadNotes(Iterable<String> paths, int generation) async {
+    final notes = <ReferenceDocument>[];
+    final batch = <Future<ReferenceDocument>>[];
+    for (final path in paths) {
+      batch.add(_loadNote(path));
+      if (batch.length == 16) {
+        notes.addAll(await Future.wait(batch));
+        if (!mounted || generation != _generation) return notes;
+        batch.clear();
+      }
+    }
+    if (batch.isNotEmpty) notes.addAll(await Future.wait(batch));
+    return notes;
+  }
+
+  Future<void> _refresh() async {
+    _refreshTimer?.cancel();
+    final generation = ++_generation;
+    try {
+      await ReferenceNoteStorage.ready();
+      if (!mounted || generation != _generation) return;
+      final List<String> folders;
+      final Iterable<ReferenceDocument> notes;
+      switch (_view) {
+        case _LibraryView.all:
+          final override = BrowsePage.overrideChildren;
+          final children = override ?? await FileManager.getChildrenOfDirectory(_folder);
+          final prefix = _folder == '/' ? '/' : '$_folder/';
+          folders = [for (final name in children?.directories ?? const <String>[]) if (!Editor.isReservedPath('$prefix$name')) '$prefix$name'];
+          final paths = {for (final name in children?.files ?? const <String>[]) '$prefix$name'};
+          notes = override == null
+              ? await _loadNotes(paths, generation)
+              : [for (final path in paths) ReferenceDocument(path: path)];
+        case _LibraryView.recent:
+          folders = const [];
+          final paths = (await FileManager.getRecentlyAccessed()).where((path) => path.startsWith('/')).toSet();
+          notes = await _loadNotes(paths, generation);
+        case _LibraryView.favorites:
+          folders = const [];
+          notes = (await _loadNotes(ReferenceNoteStorage.favorites.toList(), generation))
+              .where((note) => note.modified != null);
+        case _LibraryView.trash:
+          folders = const [];
+          notes = (await Future.wait(ReferenceNoteStorage.trashed.map(ReferenceNoteStorage.readTrashed))).whereType<ReferenceDocument>();
+        case _LibraryView.tag:
+          folders = const [];
+          notes = (await _loadNotes((await FileManager.getAllFiles()).toSet(), generation))
+              .where((note) => note.tag == _tag);
+      }
+      if (!mounted || generation != _generation) return;
+      final results = notes.toList();
+      final pathSet = results.map((note) => note.path).toSet();
+      _documents
+        ..clear()
+        ..addEntries(results.where((note) => !note.inTrash).map((note) => MapEntry(note.path, note)));
+      setState(() {
+        _folders = folders;
+        _notes = results;
+        _selected.retainAll(pathSet);
+        _loaded = true;
+        _loadFailed = false;
+      });
+    } catch (error, trace) {
+      FileManager.log.warning('Could not read documents', error, trace);
+      if (mounted && generation == _generation) setState(() {
+        _loaded = true;
+        _loadFailed = true;
+      });
+    }
+  }
+
+  void _resetView() {
+    _category = _Category.all;
+    _query.clear();
+    _selected.clear();
+    _selecting = false;
+    _color = null;
+    _loaded = false;
+    _notes = const [];
+    _folders = const [];
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  void _openFolder(String path, {bool updateRoute = true}) {
+    setState(() {
+      _folder = path;
+      _view = _LibraryView.all;
+      _resetView();
+    });
+    if (updateRoute) GoRouter.maybeOf(context)?.go(HomeRoutes.browseFilePath(path));
+    _refresh();
+  }
+
+  void _openView(_LibraryView view, {String? tag}) {
+    _key.currentState?.closeDrawer();
+    final wasNested = _folder != '/';
+    setState(() {
+      _view = view;
+      _tag = tag;
+      _folder = '/';
+      _resetView();
+    });
+    if (wasNested) GoRouter.maybeOf(context)?.go(HomeRoutes.browseFilePath('/'));
+    _refresh();
+  }
+
+  void _select(String path) {
+    setState(() {
+      _selecting = true;
+      if (!_selected.remove(path)) _selected.add(path);
+    });
+  }
+
+  void _openNote(BuildContext context, String path) {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      router.push<void>(RoutePaths.editFilePath(path));
     } else {
-      path = p.join(path ?? '/', folder);
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => Editor(path: path)));
     }
-    context.go(HomeRoutes.browseFilePath(path ?? '/'));
-    findChildrenOfPath();
   }
 
-  void onPathComponentTap(String? newPath) {
-    selectedFiles.value = [];
-    if (newPath == null || newPath.isEmpty || newPath == '/') {
-      newPath = null;
-    }
-    path = newPath;
-    context.go(HomeRoutes.browseFilePath(path ?? '/'));
-    findChildrenOfPath();
+  Future<void> _createFolder(BuildContext context) async {
+    final path = await ReferenceFolderActions.create(context, _folder);
+    if (path != null) await _refresh();
   }
 
-  Future<void> createFolder(String folderName) async {
-    final folderPath = '${path ?? ''}/$folderName';
-    await FileManager.createFolder(folderPath);
-    findChildrenOfPath();
+  Future<void> _editTag(BuildContext context, {String? previous}) async {
+    await referenceHomeOperation(context, () async {
+      final result = await showReferenceTextDialog(
+        context,
+        title: previous == null
+            ? homeLabel(context, 'Create tag', '创建新标签')
+            : homeLabel(context, 'Edit tag', '编辑标签'),
+        value: previous ?? '',
+        hint: previous == null ? null : homeLabel(context, 'Clear to remove tag', '清空以删除标签'),
+        allowEmpty: previous != null,
+      );
+      if (result == null) return;
+      if (previous == null) {
+        ReferenceNoteStorage.addTag(result);
+      } else {
+        await ReferenceNoteStorage.renameTag(previous, result.isEmpty ? null : result);
+        if (mounted && _view == _LibraryView.tag && _tag == previous) {
+          _openView(result.isEmpty ? _LibraryView.all : _LibraryView.tag, tag: result);
+        }
+      }
+    });
+  }
+
+  _Sort get _sort {
+    final stored = ReferenceNoteStorage.sort;
+    for (final sort in _Sort.values) {
+      if (sort.name == stored) return sort;
+    }
+    return _Sort.createdNewest;
+  }
+
+  int _compareDocuments(ReferenceDocument a, ReferenceDocument b, _Sort order) {
+    int compareDate(DateTime? a, DateTime? b) => (a?.millisecondsSinceEpoch ?? 0).compareTo(b?.millisecondsSinceEpoch ?? 0);
+    final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    final primary = switch (order) {
+      _Sort.createdNewest => compareDate(b.created, a.created),
+      _Sort.createdOldest => compareDate(a.created, b.created),
+      _Sort.modifiedNewest => compareDate(b.modified, a.modified),
+      _Sort.modifiedOldest => compareDate(a.modified, b.modified),
+      _Sort.nameAscending => byName,
+      _Sort.nameDescending => -byName,
+    };
+    return primary == 0 ? byName : primary;
+  }
+
+  Future<void> _openSort(BuildContext anchor) async {
+    final sorted = await showMenu<_Sort>(
+      context: anchor,
+      position: homePopupPosition(anchor),
+      color: homePanel,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+      constraints: const BoxConstraints.tightFor(width: 245),
+      items: [
+        for (final option in _Sort.values)
+          PopupMenuItem(
+            value: option,
+            height: 55,
+            child: Row(children: [
+              Expanded(child: Text(option.label(anchor))),
+              if (option == _sort) const Icon(Icons.check, size: 19),
+            ]),
+          ),
+      ],
+    );
+    if (sorted != null && mounted) setState(() => ReferenceNoteStorage.sort = sorted.name);
   }
 
   @override
-  Widget build(BuildContext context) {
-    final colorScheme = ColorScheme.of(context);
-    final platform = Theme.of(context).platform;
-    final crossAxisCount = MediaQuery.sizeOf(context).width ~/ 300 + 1;
-    useListenable(stows.homeLayout);
-    useOnListenableChange(stows.browseSortMetric, findChildrenOfPath);
-
-    return Scaffold(
-      body: CustomScrollView(
-        slivers: [
-          SliverAppBar(
-            collapsedHeight: kToolbarHeight,
-            expandedHeight: platform.isMaterialNative ? 200 - 8 : null,
-            pinned: true,
-            scrolledUnderElevation: 1,
-            flexibleSpace: FlexibleSpaceBar(
-              title: Text(
-                t.home.titles.browse,
-                style: TextStyle(color: colorScheme.onSurface),
-              ),
-              centerTitle: false,
-              titlePadding: const EdgeInsetsDirectional.only(
-                start: 16,
-                bottom: 8, // less than other pages for path components
-              ),
-            ),
-            actions: const [
-              BrowseSortButton(),
-              HomeLayoutButton(),
-              SyncingButton(),
-            ],
-          ),
-          SliverToBoxAdapter(
-            child: PathComponents(path, onPathComponentTap: onPathComponentTap),
-          ),
-          const SliverPadding(padding: .only(bottom: 16)),
-          GridFolders(
-            isAtRoot: path?.isEmpty ?? true,
-            crossAxisCount: crossAxisCount,
-            onTap: onDirectoryTap,
-            createFolder: createFolder,
-            doesFolderExist: (String folderName) {
-              return children?.directories.contains(folderName) ?? false;
-            },
-            renameFolder: (String oldName, String newName) async {
-              final oldPath = '${path ?? ''}/$oldName';
-              await FileManager.renameDirectory(oldPath, newName);
-              findChildrenOfPath();
-            },
-            isFolderEmpty: (String folderName) async {
-              final folderPath = '${path ?? ''}/$folderName';
-              final children = await FileManager.getChildrenOfDirectory(
-                folderPath,
-              );
-              return children?.isEmpty ?? true;
-            },
-            deleteFolder: (String folderName) async {
-              final folderPath = '${path ?? ''}/$folderName';
-              await FileManager.deleteDirectory(folderPath);
-              findChildrenOfPath();
-            },
-            folders: [
-              for (final directoryPath in children?.directories ?? const [])
-                directoryPath,
-            ],
-          ),
-          if (children == null) ...[
-            // loading
-          ] else if (children!.isEmpty) ...[
-            const SliverSafeArea(sliver: SliverToBoxAdapter(child: NoFiles())),
-          ] else ...[
-            SliverSafeArea(
-              top: false,
-              minimum: const .only(
-                top: 8,
-                // Allow space for the FloatingActionButton
-                bottom: 70,
-              ),
-              sliver: MasonryFiles(
-                crossAxisCount: crossAxisCount,
-                files: [
-                  for (final filePath in children?.files ?? const [])
-                    "${path ?? ""}/$filePath",
-                ],
-                selectedFiles: selectedFiles,
-              ),
-            ),
-          ],
-        ],
-      ),
-      floatingActionButton: NewNoteButton(
-        cupertino: platform.isCupertino,
-        path: path,
-      ),
-      persistentFooterButtons: selectedFiles.value.isEmpty
-          ? null
-          : [
-              Collapsible(
-                axis: .vertical,
-                collapsed: selectedFiles.value.length != 1,
-                child: RenameNoteButton(
-                  existingPath: selectedFiles.value.isEmpty
-                      ? ''
-                      : selectedFiles.value.first,
-                  unselectNotes: () => selectedFiles.value = [],
+  Widget build(BuildContext context) => Theme(
+    data: referenceHomeTheme(context),
+    child: Builder(builder: (context) {
+      final size = MediaQuery.sizeOf(context);
+      final compact = size.width <= 660;
+      final list = stows.homeLayout.value == HomeLayout.list;
+      return Scaffold(
+        key: _key,
+        drawer: _drawer(context),
+        drawerScrimColor: const Color(0xaa000000),
+        body: SafeArea(child: Column(children: [
+          _header(context, compact),
+          _toolbar(context, compact, list),
+          if (_view == _LibraryView.all && _category == _Category.folders)
+            FolderPalette(selected: _color, onSelect: (value) => setState(() => _color = value)),
+          if (_searching)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 3, 16, 8),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: SizedBox(
+                  width: 360,
+                  child: TextField(
+                    autofocus: true,
+                    controller: _query,
+                    onChanged: (_) => setState(() {}),
+                    textInputAction: TextInputAction.search,
+                    decoration: InputDecoration(
+                      hintText: homeLabel(context, 'Search notes', '搜索笔记'),
+                      isDense: true,
+                      filled: true,
+                      fillColor: homePanel,
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
                 ),
               ),
-              MoveNoteButton(
-                filesToMove: selectedFiles.value,
-                unselectNotes: () => selectedFiles.value = [],
+            ),
+          if (_view == _LibraryView.all && _folder != '/') _breadcrumbs(context)
+          else if (_view != _LibraryView.all)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Padding(
+                padding: const EdgeInsetsDirectional.fromSTEB(20, 9, 12, 4),
+                child: Text(_viewLabel(context, _view), style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 18)),
               ),
-              DeleteNoteButton(
-                filesToDelete: selectedFiles.value,
-                unselectNotes: () => selectedFiles.value = [],
-              ),
-              ExportNoteButton(selectedFiles: selectedFiles.value),
+            ),
+          Expanded(child: _shelf(context, list, compact)),
+        ])),
+        floatingActionButton: _selecting || _view == _LibraryView.trash ? null : Padding(
+          padding: EdgeInsetsDirectional.only(
+            end: (size.width * .03 - 16).clamp(0.0, 40.0).toDouble(),
+            bottom: (size.height * (compact ? .05 : .155) - 16).clamp(0.0, 145.0).toDouble(),
+          ),
+          child: HomeCreateButtons(folder: _folder, onFolder: () => _createFolder(context)),
+        ),
+        bottomNavigationBar: _selecting ? _selectionBar(context) : null,
+      );
+    }),
+  );
+
+  Widget _header(BuildContext context, bool compact) => Container(
+    height: compact ? 62 : 88,
+    padding: EdgeInsets.fromLTRB(compact ? 4 : 14, compact ? 0 : 22, compact ? 4 : 14, 0),
+    decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0x0bffffff)))),
+    child: Stack(alignment: Alignment.center, children: [
+      Semantics(label: t.home.tabs.home, child: const Icon(Icons.home_outlined, size: 24)),
+      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+        Row(mainAxisSize: MainAxisSize.min, children: [
+          IconButton(
+            tooltip: MaterialLocalizations.of(context).openAppDrawerTooltip,
+            icon: const Icon(Icons.menu),
+            onPressed: () => _key.currentState?.openDrawer(),
+          ),
+          IgnorePointer(child: ExcludeSemantics(child: IconButton(
+            tooltip: homeLabel(context, 'Notifications', '通知'),
+            icon: const Icon(Icons.notifications_none_outlined),
+            onPressed: null,
+          ))),
+          const SyncingButton(),
+        ]),
+        Row(mainAxisSize: MainAxisSize.min, children: [
+          IconButton(
+            tooltip: homeLabel(context, 'Select multiple', '多选'),
+            isSelected: _selecting,
+            onPressed: _view == _LibraryView.trash ? null : () => setState(() {
+              _selecting = !_selecting;
+              _selected.clear();
+            }),
+            icon: const Icon(Icons.check_box_outlined),
+            selectedIcon: const Icon(Icons.check_box),
+          ),
+          IconButton(
+            tooltip: homeLabel(context, 'Search', '搜索'),
+            isSelected: _searching,
+            onPressed: () => setState(() {
+              _searching = !_searching;
+              if (!_searching) _query.clear();
+            }),
+            icon: const Icon(Icons.search),
+            selectedIcon: const Icon(Icons.search_off),
+          ),
+          IconButton(
+            tooltip: t.home.tabs.settings,
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => showReferenceSettings(context),
+          ),
+        ]),
+      ]),
+    ]),
+  );
+
+  Widget _toolbar(BuildContext context, bool compact, bool list) {
+    final categories = Row(mainAxisSize: MainAxisSize.min, children: [
+      for (final category in _Category.values)
+        Semantics(
+          selected: _category == category,
+          child: InkWell(
+            onTap: () => setState(() {
+              _category = category;
+              _selected.clear();
+              if (_scroll.hasClients) _scroll.jumpTo(0);
+            }),
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 62),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(border: Border(bottom: BorderSide(
+                color: _category == category ? const Color(0xffeeeeee) : Colors.transparent,
+                width: 3,
+              ))),
+              child: Text(switch (category) {
+                _Category.all => homeLabel(context, 'All', '全部'),
+                _Category.pdf => 'PDF',
+                _Category.notes => homeLabel(context, 'Notes', '笔记'),
+                _Category.folders => homeLabel(context, 'Folders', '文件夹'),
+              }, style: TextStyle(color: _category == category ? null : homeMuted)),
+            ),
+          ),
+        ),
+    ]);
+    final actions = Row(mainAxisSize: MainAxisSize.min, children: [
+      IconButton(
+        tooltip: homeLabel(context, 'Filter by folder color', '颜色'),
+        onPressed: _view != _LibraryView.all ? null : () => setState(() {
+          if (_category == _Category.folders) {
+            _category = _Category.all;
+            _color = null;
+          } else {
+            _category = _Category.folders;
+          }
+        }),
+        icon: Container(
+          width: 21,
+          height: 21,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            gradient: const SweepGradient(colors: [
+              Color(0xff7549ff), Color(0xffff1254), Color(0xffffc000), Color(0xff66cd31), Color(0xff3ba5ff), Color(0xff7549ff),
+            ]),
+          ),
+        ),
+      ),
+      IconButton(
+        tooltip: list ? homeLabel(context, 'Grid layout', '网格布局') : homeLabel(context, 'List layout', '列表布局'),
+        icon: Icon(list ? Icons.grid_view : Icons.format_list_bulleted),
+        onPressed: () => stows.homeLayout.value = list ? HomeLayout.masonryGrid : HomeLayout.list,
+      ),
+      Builder(builder: (anchor) => TextButton.icon(
+        style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.onSurface),
+        onPressed: () => _openSort(anchor),
+        icon: const Icon(Icons.sort, size: 22),
+        label: Text(homeLabel(context, 'Sort', '排序')),
+      )),
+    ]);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: compact
+          ? Column(children: [SizedBox(height: 48, child: categories), Align(alignment: AlignmentDirectional.centerEnd, child: actions)])
+          : SizedBox(height: 76, child: Stack(alignment: Alignment.center, children: [
+              Align(alignment: Alignment.center, child: categories),
+              Align(alignment: AlignmentDirectional.centerEnd, child: actions),
+            ])),
+    );
+  }
+
+  Widget _breadcrumbs(BuildContext context) {
+    final segments = p.posix.split(_folder).where((segment) => segment != '/').toList();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(children: [
+        IconButton(
+          tooltip: homeLabel(context, 'Parent folder', '上一级文件夹'),
+          icon: const Icon(Icons.arrow_back, size: 20),
+          onPressed: () => _openFolder(p.posix.dirname(_folder)),
+        ),
+        Expanded(child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            TextButton(onPressed: () => _openFolder('/'), child: Text(referenceFolderName(context, '/'))),
+            for (var i = 0; i < segments.length; i++) ...[
+              const Icon(Icons.chevron_right, size: 16, color: homeMuted),
+              if (i + 1 == segments.length)
+                Padding(padding: const EdgeInsets.symmetric(horizontal: 9), child: Text(segments[i]))
+              else
+                TextButton(
+                  onPressed: () => _openFolder('/${segments.take(i + 1).join('/')}'),
+                  child: Text(segments[i]),
+                ),
             ],
+          ]),
+        )),
+      ]),
+    );
+  }
+
+  Widget _shelf(BuildContext context, bool list, bool compact) {
+    if (!_loaded) return const Center(child: CircularProgressIndicator());
+    if (_loadFailed) return Center(child: Text(homeLabel(context, 'Could not read documents', '无法读取文档')));
+    final term = _query.text.trim().toLowerCase();
+    final filtered = [
+      for (final note in _notes)
+        if ((_category == _Category.all || (_category == _Category.pdf && note.pdf) || (_category == _Category.notes && !note.pdf)) &&
+            (term.isEmpty || note.name.toLowerCase().contains(term) || (note.tag?.toLowerCase().contains(term) ?? false)))
+          note,
+    ];
+    final sort = _sort;
+    if (_view != _LibraryView.recent || ReferenceNoteStorage.sort != null) {
+      filtered.sort((a, b) => _compareDocuments(a, b, sort));
+    }
+    final folders = [
+      if (_category == _Category.all || _category == _Category.folders)
+        for (final folder in _folders)
+          if ((_category != _Category.folders || _color == null || ReferenceNoteStorage.folderColor(folder) == _color) &&
+              (term.isEmpty || p.posix.basename(folder).toLowerCase().contains(term)))
+            folder,
+    ];
+    if (sort == _Sort.nameDescending) folders.sort((a, b) => b.toLowerCase().compareTo(a.toLowerCase()));
+    if (folders.isEmpty && filtered.isEmpty) {
+      return HomeEmptyState(filtered: term.isNotEmpty || _color != null || _view == _LibraryView.favorites || _view == _LibraryView.trash || _view == _LibraryView.tag);
+    }
+    final padding = EdgeInsets.fromLTRB(compact ? 12 : 28, compact ? 8 : 19, compact ? 12 : 28, 180);
+    final count = folders.length + filtered.length;
+    Widget buildCard(BuildContext context, int index) {
+      if (index < folders.length) {
+        final folder = folders[index];
+        final color = ReferenceNoteStorage.folderColor(folder);
+        return PreviewCard(
+          key: ValueKey(folder),
+          name: p.posix.basename(folder),
+          list: list,
+          onOpen: () => _openFolder(folder),
+          folderColor: color == null ? null : folderColors[color],
+          onMore: (anchor) => ReferenceFolderActions.menu(anchor, folder, _refresh),
+        );
+      }
+      final note = filtered[index - folders.length];
+      return PreviewCard(
+        key: ValueKey(note.trashId ?? note.path),
+        name: note.name,
+        list: list,
+        document: note,
+        onOpen: note.inTrash ? null : () => _openNote(context, note.path),
+        onMore: (anchor) => ReferenceNoteActions.menu(anchor: anchor, path: note.path, document: note, onChanged: _refresh),
+        selecting: _selecting,
+        selected: _selected.contains(note.path),
+        onSelect: note.inTrash ? null : () => _select(note.path),
+      );
+    }
+
+    return list
+        ? ListView.builder(controller: _scroll, padding: padding, itemCount: count, itemBuilder: buildCard)
+        : GridView.builder(
+            controller: _scroll,
+            padding: padding,
+            itemCount: count,
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 175,
+              mainAxisExtent: 245,
+              crossAxisSpacing: 15,
+              mainAxisSpacing: 14,
+            ),
+            itemBuilder: buildCard,
+          );
+  }
+
+  String _viewLabel(BuildContext context, _LibraryView view) => switch (view) {
+    _LibraryView.all => homeLabel(context, 'All documents', '所有文档'),
+    _LibraryView.recent => homeLabel(context, 'Recently used', '最近使用'),
+    _LibraryView.favorites => homeLabel(context, 'My favorites', '我的收藏'),
+    _LibraryView.trash => homeLabel(context, 'Trash', '回收站'),
+    _LibraryView.tag => _tag ?? '',
+  };
+
+  Widget _drawer(BuildContext context) {
+    final tags = {...ReferenceNoteStorage.tags, ..._notes.map((note) => note.tag).whereType<String>()}.toList()..sort();
+    return Drawer(
+      width: (MediaQuery.sizeOf(context).width * .86).clamp(1.0, 300.0).toDouble(),
+      backgroundColor: homeBackground,
+      shape: const RoundedRectangleBorder(),
+      child: SafeArea(child: ListView(padding: const EdgeInsets.only(top: 18), children: [
+        for (final (view, icon) in const [
+          (_LibraryView.all, Icons.apps),
+          (_LibraryView.recent, Icons.history),
+          (_LibraryView.favorites, Icons.favorite),
+          (_LibraryView.trash, Icons.delete_outline),
+        ])
+          _drawerRow(icon, _viewLabel(context, view), () => _openView(view), selected: _view == view),
+        const Divider(height: 1),
+        _drawerRow(
+          _showTags ? Icons.keyboard_arrow_down : Icons.chevron_right,
+          homeLabel(context, 'My tags', '我的标签'),
+          () => setState(() => _showTags = !_showTags),
+          trailing: tags.isEmpty ? null : TextButton(
+            style: TextButton.styleFrom(foregroundColor: homeMuted, padding: EdgeInsets.zero),
+            onPressed: () async {
+              final tag = await showDialog<String>(context: context, builder: (dialog) => SimpleDialog(
+                backgroundColor: homePanel,
+                title: Text(homeLabel(dialog, 'Edit tags', '编辑标签')),
+                children: [for (final tag in tags) SimpleDialogOption(onPressed: () => Navigator.pop(dialog, tag), child: Text(tag))],
+              ));
+              if (tag != null && context.mounted) await _editTag(context, previous: tag);
+            },
+            child: Text(homeLabel(context, 'Edit tags', '编辑标签')),
+          ),
+        ),
+        if (_showTags) ...[
+          for (final tag in tags)
+            _drawerRow(Icons.local_offer_outlined, tag, () => _openView(_LibraryView.tag, tag: tag), selected: _view == _LibraryView.tag && _tag == tag),
+          _drawerRow(Icons.add_circle_outline, homeLabel(context, 'New tag', '创建新标签'), () => _editTag(context)),
+        ],
+        const Divider(height: 1),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(27, 22, 12, 4),
+          child: Text(homeLabel(context, 'My apps', '我的应用'), style: const TextStyle(color: homeMuted)),
+        ),
+        _drawerRow(
+          Icons.sync,
+          stows.loggedIn ? homeLabel(context, 'Cloud sync', '云同步') : homeLabel(context, 'Cloud sync (off)', '云同步（已关闭）'),
+          () {
+            _key.currentState?.closeDrawer();
+            GoRouter.maybeOf(context)?.push<void>(RoutePaths.login);
+          },
+        ),
+        _drawerRow(Icons.backup_outlined, homeLabel(context, 'Automatic backup (off)', '自动备份（已关闭）'), null),
+        _drawerRow(Icons.sd_storage_outlined, homeLabel(context, 'Manual backup', '手动备份'), () {
+          _key.currentState?.closeDrawer();
+          referenceHomeOperation(context, () => ReferenceNoteActions.backup(context));
+        }),
+        _drawerRow(Icons.draw_outlined, t.home.tabs.whiteboard, () {
+          _key.currentState?.closeDrawer();
+          GoRouter.maybeOf(context)?.go(HomeRoutes.routes[2].path);
+        }),
+      ])),
+    );
+  }
+
+  Widget _drawerRow(IconData icon, String text, VoidCallback? onTap, {bool selected = false, Widget? trailing}) => ListTile(
+    contentPadding: const EdgeInsetsDirectional.symmetric(horizontal: 25),
+    minTileHeight: 61,
+    selected: selected,
+    selectedTileColor: const Color(0xff282828),
+    leading: Icon(icon, size: 22),
+    title: Text(text, style: const TextStyle(fontSize: 17), overflow: TextOverflow.ellipsis),
+    trailing: trailing,
+    onTap: onTap,
+  );
+
+  Widget _selectionBar(BuildContext context) {
+    final paths = _selected.toList(growable: false);
+    Future<void> run(Future<bool> Function() action) => referenceHomeOperation(context, () async {
+      if (await action() && mounted) {
+        setState(() {
+          _selecting = false;
+          _selected.clear();
+        });
+        await _refresh();
+      }
+    });
+    return Material(
+      color: homePanel,
+      child: SafeArea(
+        top: false,
+        child: Row(children: [
+          IconButton(
+            tooltip: t.common.cancel,
+            icon: const Icon(Icons.close),
+            onPressed: () => setState(() {
+              _selecting = false;
+              _selected.clear();
+            }),
+          ),
+          Expanded(child: Text(homeLabel(context, '${paths.length} selected', '已选择 ${paths.length} 项'))),
+          IconButton(
+            tooltip: homeLabel(context, 'Rename', '重命名'),
+            icon: const Icon(Icons.edit_outlined),
+            onPressed: paths.length == 1 ? () => run(() => ReferenceNoteActions.rename(context, paths.single)) : null,
+          ),
+          IconButton(
+            tooltip: homeLabel(context, 'Move', '移动'),
+            icon: const Icon(Icons.drive_file_move_outline),
+            onPressed: paths.isEmpty ? null : () => run(() => ReferenceNoteActions.move(context, paths)),
+          ),
+          IconButton(
+            tooltip: homeLabel(context, 'Move to trash', '移入回收站'),
+            icon: const Icon(Icons.delete_outline),
+            onPressed: paths.isEmpty ? null : () => run(() => ReferenceNoteActions.trash(context, paths)),
+          ),
+          IconButton(
+            tooltip: homeLabel(context, 'Export and share', '导出并分享'),
+            icon: const Icon(Icons.ios_share_outlined),
+            onPressed: paths.isEmpty ? null : () => referenceHomeOperation(context, () => ReferenceNoteActions.export(context, paths)),
+          ),
+        ]),
+      ),
     );
   }
 }

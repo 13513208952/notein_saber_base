@@ -14,7 +14,7 @@ const _eraserPos = Offset(50, 50);
 
 void main() {
   test('Test that the eraser tool erases the correct strokes', () {
-    final eraser = Eraser(size: 10);
+    final eraser = Eraser(size: 10, mode: .object);
 
     final List<Stroke> strokesToErase = [
       // center
@@ -53,10 +53,8 @@ void main() {
     ];
 
     final strokes = <Stroke>[...strokesToErase, ...strokesToKeep];
-    final List<Stroke> erased = eraser.checkForOverlappingStrokes(
-      _eraserPos,
-      strokes,
-    );
+    eraser.start(_eraserPos, 0, strokes);
+    final erased = eraser.finish(strokes).map((edit) => edit.original).toList();
 
     for (final stroke in strokesToErase) {
       expect(
@@ -74,17 +72,34 @@ void main() {
       );
     }
 
-    final List<Stroke> erasedStrokes = eraser.onDragEnd();
-    expect(
-      erasedStrokes.length,
-      strokesToErase.length,
-      reason: 'The correct number of strokes should have been erased',
-    );
-    expect(
-      erasedStrokes,
-      everyElement(strokesToErase.contains),
-      reason: 'The correct strokes should have been erased',
-    );
+  });
+
+  test('swept trajectory preserves both ends of a sparse stroke', () {
+    final original = _strokeWithPoint(const Offset(4, 50))
+      ..addPoint(const Offset(96, 50));
+    final strokes = [original];
+    final eraser = Eraser(size: 5);
+    eraser.start(const Offset(50, 30), 0, strokes);
+    eraser.update(const Offset(50, 70), strokes);
+    final edit = eraser.finish(strokes).single;
+    expect(edit.original, same(original));
+    expect(strokes, hasLength(2));
+    expect(strokes.first.lowQualityPath.getBounds().right, lessThan(49));
+    expect(strokes.last.lowQualityPath.getBounds().left, greaterThan(51));
+  });
+
+  test('lasso removes enclosed strokes, never along the open trajectory', () {
+    final inside = _strokeWithPoint(const Offset(30, 30));
+    final outside = _strokeWithPoint(const Offset(60, 60));
+    final strokes = [inside, outside];
+    final eraser = Eraser(mode: .lasso);
+    eraser.start(const Offset(20, 20), 0, strokes);
+    eraser.update(const Offset(40, 20), strokes);
+    eraser.update(const Offset(40, 40), strokes);
+    eraser.update(const Offset(20, 40), strokes);
+    expect(strokes, [inside, outside]);
+    expect(eraser.finish(strokes).single.original, same(inside));
+    expect(strokes, [outside]);
   });
 }
 

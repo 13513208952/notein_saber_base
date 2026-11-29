@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:math';
-import 'dart:ui';
+import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/foundation.dart' show clampDouble;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:keybinder/keybinder.dart';
@@ -22,6 +23,7 @@ class CanvasGestureDetector extends StatefulWidget {
     required this.filePath,
     required this.isDrawGesture,
     this.onInteractionEnd,
+    this.onPullAddPage,
     required this.onDrawStart,
     required this.onDrawUpdate,
     required this.onDrawEnd,
@@ -44,6 +46,7 @@ class CanvasGestureDetector extends StatefulWidget {
 
   final bool Function(ScaleStartDetails scaleDetails) isDrawGesture;
   final ValueChanged<ScaleEndDetails>? onInteractionEnd;
+  final VoidCallback? onPullAddPage;
   final ValueChanged<ScaleStartDetails> onDrawStart;
   final ValueChanged<ScaleUpdateDetails> onDrawUpdate;
   final ValueChanged<ScaleEndDetails> onDrawEnd;
@@ -87,12 +90,7 @@ class CanvasGestureDetector extends StatefulWidget {
     for (int i = 0; i < pageIndex && i < pages.length; i++) {
       final pageSize = pages[i].size;
 
-      /// Since we use a FittedBox, the actual width of the page
-      /// is the minimum of the page width and the screen width.
-      final pageWidthFitted = min(pageSize.width, screenWidth);
-
-      top += 16;
-      top += pageSize.height * (pageWidthFitted / pageSize.width);
+      top += Editor.gapBetweenPages + _fittedPageHeight(pageSize, screenWidth);
     }
 
     return top;
@@ -111,8 +109,7 @@ class CanvasGestureDetector extends StatefulWidget {
     );
     transformationController.value = Matrix4.translationValues(
       0,
-      // Slight upwards offset so that the page is not flush with the top of the screen
-      topOfPage + 50,
+      stows.editorSinglePageScroll.value ? topOfPage : topOfPage + 50,
       0,
     );
   }
@@ -129,12 +126,7 @@ class CanvasGestureDetector extends StatefulWidget {
     for (int i = 0; i < pages.length; i++) {
       final pageSize = pages[i].size;
 
-      /// Since we use a FittedBox, the actual width of the page
-      /// is the minimum of the page width and the screen width.
-      final pageWidthFitted = min(pageSize.width, screenWidth);
-
-      top += 16;
-      top += pageSize.height * (pageWidthFitted / pageSize.width);
+      top += Editor.gapBetweenPages + _fittedPageHeight(pageSize, screenWidth);
 
       if (top > scrollY) return i;
     }
@@ -143,8 +135,232 @@ class CanvasGestureDetector extends StatefulWidget {
   }
 }
 
+double _fittedPageHeight(Size page, double width) =>
+    page.height * (min(page.width, width) / page.width);
+
 class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
-  late var containerBounds = const BoxConstraints();
+  var containerBounds = const BoxConstraints();
+
+  static const _pageInset = Editor.gapBetweenPages * 2;
+  static const _pageTurnThreshold = 52.0;
+  final _pageIndicatorFocus = FocusNode(debugLabel: 'Canvas page number');
+  final _pullDistance = ValueNotifier(0.0);
+  final _motionPrefs = Listenable.merge([
+    stows.editorFlipPageNumber,
+    stows.editorSinglePageScroll,
+    stows.editorFreePaper,
+    stows.editorPullToAddPage,
+  ]);
+  List<double> _pageOffsets = const [0];
+  int get _pageCount => _pageOffsets.length - 1;
+  double get _documentHeight =>
+      _pageOffsets.last + Editor.gapBetweenPages * 3;
+  bool _singlePageScroll = stows.editorSinglePageScroll.value;
+  bool _freePaper = stows.editorFreePaper.value;
+  bool get _pullEnabled =>
+      widget.onPullAddPage != null && stows.editorPullToAddPage.value;
+  bool get _customPan => _singlePageScroll || _freePaper || _pullEnabled;
+  double _edgeTravel = 0;
+  double _scrubStartY = 0;
+  double _scrubStartProgress = 0;
+  bool _scrubbing = false;
+
+  /// The active page, or null until the canvas has been laid out.
+  int? get visiblePageIndex => _pageCount == 0
+      ? null
+      : _visiblePageAt(widget._transformationController.value);
+
+  int _pageAt(double sceneY) {
+    var low = 0;
+    var high = _pageCount - 1;
+    while (low < high) {
+      final middle = (low + high + 1) ~/ 2;
+      if (_pageOffsets[middle] <= sceneY) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return low;
+  }
+
+  double _singlePageInset(double scale, double height) =>
+      min(_pageInset * scale, height / 2);
+
+  int _singlePageAt(Matrix4 matrix, double height) {
+    final scale = matrix.approxScale;
+    final inset = _singlePageInset(scale, height);
+    return _pageAt((inset - matrix.entry(1, 3)) / scale - _pageInset + .001);
+  }
+
+  int _visiblePageAt(Matrix4 matrix) {
+    final height = containerBounds.maxHeight;
+    if (_singlePageScroll) return _singlePageAt(matrix, height);
+    final scale = matrix.approxScale;
+    final scroll = -matrix.entry(1, 3);
+    if (scroll <= 0) return 0;
+    if (scroll >= _documentHeight * scale - height - .01) return _pageCount - 1;
+    return _pageAt((scroll + height / 2) / scale - _pageInset);
+  }
+
+  ({double min, double max}) _singlePagePanLimits(
+    int pageIndex,
+    double scale,
+    double height,
+  ) {
+    final inset = _singlePageInset(scale, height);
+    final top = (_pageOffsets[pageIndex] + _pageInset) * scale;
+    final bottom = (_pageOffsets[pageIndex + 1] + Editor.gapBetweenPages) * scale;
+    final upper = inset - top;
+    return (min: min(upper, height - inset - bottom), max: upper);
+  }
+
+  Rect _panBounds(Matrix4 before, double scale, Size viewport) {
+    final pageIndex = _singlePageScroll
+        ? _singlePageAt(before, viewport.height)
+        : _visiblePageAt(before);
+    return _panBoundsForPage(pageIndex, scale, viewport);
+  }
+
+  Rect _panBoundsForPage(int pageIndex, double scale, Size viewport) {
+    final width = viewport.width;
+    final center = width * (1 - scale) / 2;
+    final double left;
+    final double right;
+    if (_freePaper) {
+      final pageWidth = pageIndex < widget.pages.length
+          ? min(widget.pages[pageIndex].size.width, width) * scale
+          : width * scale;
+      final visible = min(72.0, min(width, pageWidth) / 2);
+      final range = (width + pageWidth) / 2 - visible;
+      left = center - range;
+      right = center + range;
+    } else {
+      left = scale < 1 ? center : width * (1 - scale);
+      right = scale < 1 ? center : 0;
+    }
+    final vertical = _singlePageScroll
+        ? _singlePagePanLimits(pageIndex, scale, viewport.height)
+        : (min: min(0.0, viewport.height - _documentHeight * scale), max: 0.0);
+    return Rect.fromLTRB(left, vertical.min, right, vertical.max);
+  }
+
+  Matrix4 _withTranslation(Matrix4 matrix, double x, double y) {
+    final dx = x - matrix.entry(0, 3);
+    final dy = y - matrix.entry(1, 3);
+    if (dx == 0 && dy == 0) return matrix;
+    return matrix.clone()..leftTranslateByDouble(dx, dy, 0, 1);
+  }
+
+  Matrix4 _withinBounds(Matrix4 matrix, Rect bounds) => _withTranslation(
+    matrix,
+    clampDouble(matrix.entry(0, 3), bounds.left, bounds.right),
+    clampDouble(matrix.entry(1, 3), bounds.top, bounds.bottom),
+  );
+
+  void _onMotionPrefsChanged() {
+    final single = stows.editorSinglePageScroll.value;
+    final free = stows.editorFreePaper.value;
+    final modeChanged = single != _singlePageScroll || free != _freePaper;
+    final pageIndex = visiblePageIndex;
+    setState(() {
+      _singlePageScroll = single;
+      _freePaper = free;
+    });
+    _finishVerticalPan(false, false);
+    if (modeChanged && pageIndex != null) {
+      final controller = widget._transformationController;
+      final matrix = controller.value;
+      final bounds = _panBoundsForPage(
+        pageIndex,
+        matrix.approxScale,
+        containerBounds.biggest,
+      );
+      controller.value = _withinBounds(matrix, bounds);
+    }
+  }
+
+  void _jumpToPage(int pageIndex, {bool fromBottom = false}) {
+    _finishVerticalPan(false, false);
+    final controller = widget._transformationController;
+    final matrix = controller.value;
+    final scale = matrix.approxScale;
+    final height = containerBounds.maxHeight;
+    final double y;
+    if (_singlePageScroll) {
+      final limits = _singlePagePanLimits(pageIndex, scale, height);
+      y = fromBottom ? limits.min : limits.max;
+    } else {
+      y = clampDouble(
+        -_pageOffsets[pageIndex] * scale,
+        min(0.0, height - _documentHeight * scale),
+        0,
+      );
+    }
+    controller.value = _withTranslation(matrix, matrix.entry(0, 3), y);
+  }
+
+  double get _pullThreshold => min(115.0, containerBounds.maxHeight * .30);
+
+  bool get _atAppendEdge {
+    final index = visiblePageIndex;
+    if (index == null || index != _pageCount - 1) return false;
+    final matrix = widget._transformationController.value;
+    final bottom = _panBoundsForPage(
+      index,
+      matrix.approxScale,
+      containerBounds.biggest,
+    ).top;
+    return matrix.entry(1, 3) <= bottom + .001;
+  }
+
+  void _updateVerticalPan(double overscroll) {
+    if (_scrubbing) return;
+    if (overscroll.abs() < .001) {
+      _edgeTravel = 0;
+    } else if (overscroll.sign == _edgeTravel.sign) {
+      _edgeTravel += overscroll;
+    } else {
+      _edgeTravel = overscroll;
+    }
+    if (_pullEnabled &&
+        _edgeTravel < 0 &&
+        (!_singlePageScroll || visiblePageIndex == _pageCount - 1)) {
+      _pullDistance.value = min(
+        _edgeTravel.abs() * .72,
+        min(290.0, containerBounds.maxHeight * .35),
+      );
+    } else {
+      _pullDistance.value = 0;
+    }
+  }
+
+  bool _finishVerticalPan(bool commit, bool wheel) {
+    final distance = _edgeTravel;
+    final pullDistance = _pullDistance.value;
+    _edgeTravel = 0;
+    _pullDistance.value = 0;
+    if (!commit || _scrubbing) return distance != 0;
+    if (_pullEnabled &&
+        pullDistance > 0 &&
+        pullDistance >= _pullThreshold &&
+        _atAppendEdge) {
+      widget.onPullAddPage?.call();
+      return true;
+    }
+    if (_singlePageScroll &&
+        distance.abs() >= (wheel ? 1 : _pageTurnThreshold)) {
+      final current = visiblePageIndex;
+      if (current != null) {
+        final next = distance < 0 ? current + 1 : current - 1;
+        if (next >= 0 && next < _pageCount) {
+          _jumpToPage(next, fromBottom: distance > 0);
+          return true;
+        }
+      }
+    }
+    return distance != 0;
+  }
 
   /// If zooming is locked, this is the zoom level.
   /// Otherwise, this is null.
@@ -160,20 +376,30 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
   /// Otherwise, panning can be done in any (i.e. diagonal) direction.
   late bool axisAlignedPanLock = stows.lastAxisAlignedPanLock.value;
 
-  void zoomIn() => widget._transformationController.value =
-      setZoom(
-        scaleDelta: 0.1,
-        transformation: widget._transformationController.value,
-        containerBounds: containerBounds,
-      ) ??
-      widget._transformationController.value;
-  void zoomOut() => widget._transformationController.value =
-      setZoom(
-        scaleDelta: -0.1,
-        transformation: widget._transformationController.value,
-        containerBounds: containerBounds,
-      ) ??
-      widget._transformationController.value;
+  void zoomIn() => _zoomBy(.1);
+  void zoomOut() => _zoomBy(-.1);
+
+  void _zoomBy(double delta) {
+    final controller = widget._transformationController;
+    final before = controller.value;
+    final matrix = setZoom(
+      scaleDelta: delta,
+      transformation: before,
+      containerBounds: containerBounds,
+    );
+    if (matrix == null) return;
+    if (_customPan && _pageCount > 0) {
+      final bounds = _panBounds(
+        before,
+        matrix.approxScale,
+        containerBounds.biggest,
+      );
+      controller.value = _withinBounds(matrix, bounds);
+    } else {
+      controller.value = matrix;
+    }
+  }
+
   @visibleForTesting
   static Matrix4? setZoom({
     required double scaleDelta,
@@ -205,7 +431,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     if (!pressed) return;
 
     // arrow keys are used to navigate around text
-    if (widget.isTextEditing()) return;
+    if (widget.isTextEditing() || _pageIndicatorFocus.hasFocus) return;
 
     _arrowKeyPanNow(direction);
 
@@ -222,6 +448,31 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
   void _arrowKeyPanNow(AxisDirection direction) {
     final transformation = widget._transformationController.value;
     const panAmount = 50.0;
+    if (_customPan && _pageCount > 0) {
+      final bounds = _panBounds(
+        transformation,
+        transformation.approxScale,
+        containerBounds.biggest,
+      );
+      final x = transformation.entry(0, 3) +
+          (switch (direction) {
+            .left => panAmount,
+            .right => -panAmount,
+            _ => 0.0,
+          });
+      final y = transformation.entry(1, 3) +
+          (switch (direction) {
+            .up => panAmount,
+            .down => -panAmount,
+            _ => 0.0,
+          });
+      widget._transformationController.value = _withTranslation(
+        transformation,
+        clampDouble(x, bounds.left, bounds.right),
+        clampDouble(y, bounds.top, bounds.bottom),
+      );
+      return;
+    }
 
     transformation.leftTranslateByDouble(
       switch (direction) {
@@ -301,6 +552,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
   void initState() {
     setInitialTransform();
     widget._transformationController.addListener(onTransformChanged);
+    _motionPrefs.addListener(_onMotionPrefsChanged);
     _assignKeybindings();
     super.initState();
   }
@@ -311,6 +563,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
   void didUpdateWidget(CanvasGestureDetector oldWidget) {
     if (oldWidget.initialPageIndex != widget.initialPageIndex ||
         oldWidget.filePath != widget.filePath) {
+      _finishVerticalPan(false, false);
       setInitialTransform();
     }
     super.didUpdateWidget(oldWidget);
@@ -363,22 +616,21 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     if (diffFrom1 < 0.05 && diffFrom1 > 0.001)
       _snapZoomTimer = Timer(const Duration(milliseconds: 200), resetZoom);
 
-    if (scale < 1) {
-      // horizontally center pages if zoomed out
-      final center = containerBounds.maxWidth * (1 - scale) / 2;
-      adjustmentX = center - translation.x;
-    } else {
-      // if zoomed in, don't allow scrolling past the edges
-      late final minX = containerBounds.maxWidth * (1 - scale);
-      if (translation.x > 0) {
-        adjustmentX = -translation.x;
-      } else if (translation.x < minX) {
-        adjustmentX = minX - translation.x;
+    if (!_freePaper && containerBounds.hasBoundedWidth) {
+      if (scale < 1) {
+        final center = containerBounds.maxWidth * (1 - scale) / 2;
+        adjustmentX = center - translation.x;
+      } else {
+        final minX = containerBounds.maxWidth * (1 - scale);
+        if (translation.x > 0) {
+          adjustmentX = -translation.x;
+        } else if (translation.x < minX) {
+          adjustmentX = minX - translation.x;
+        }
       }
-
-      if (translation.y > 0) {
-        adjustmentY = -translation.y;
-      }
+    }
+    if (!_customPan && scale >= 1 && translation.y > 0) {
+      adjustmentY = -translation.y;
     }
 
     if (adjustmentX.abs() > 0.1 || adjustmentY.abs() > 0.1) {
@@ -391,19 +643,10 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     }
   }
 
-  /// Resets the zoom level to 1.0x
+  /// Resets the zoom level to 1.0x.
   void resetZoom() {
-    final transformation = widget._transformationController.value;
-    final scale = transformation.approxScale;
-    if (scale == 1) return;
-
-    widget._transformationController.value =
-        setZoom(
-          scaleDelta: 1 - scale,
-          transformation: transformation,
-          containerBounds: containerBounds,
-        ) ??
-        transformation;
+    final scale = widget._transformationController.value.approxScale;
+    if (scale != 1) _zoomBy(1 - scale);
   }
 
   void _listenerPointerEvent(PointerEvent event) {
@@ -472,89 +715,335 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final screenSize = MediaQuery.sizeOf(context);
+  double get _scrubTrackTop => containerBounds.maxHeight * .0965;
+  double get _scrubTrackHeight =>
+      max(1.0, containerBounds.maxHeight * (1 - .0965 - .0775) - 32);
 
-    return Stack(
-      children: [
-        Listener(
-          onPointerDown: _listenerPointerEvent,
-          onPointerMove: _listenerPointerEvent,
-          onPointerUp: _listenerPointerUpEvent,
-          onPointerHover: _listenerPointerHoverEvent,
-          child: GestureDetector(
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints containerBounds) {
-                this.containerBounds = containerBounds;
+  double _pageProgress(Matrix4 matrix, int pageIndex) {
+    if (_singlePageScroll) {
+      return _pageCount > 1 ? pageIndex / (_pageCount - 1) : 0;
+    }
+    final maxScroll =
+        _documentHeight * matrix.approxScale - containerBounds.maxHeight;
+    return maxScroll > 0 ? clampDouble(-matrix.entry(1, 3) / maxScroll, 0, 1) : 0;
+  }
 
-                return InteractiveCanvasViewer.builder(
-                  minScale: zoomLockedValue ?? CanvasGestureDetector.kMinScale,
-                  maxScale: zoomLockedValue ?? CanvasGestureDetector.kMaxScale,
-                  panEnabled: !singleFingerPanLock,
-                  panAxis: axisAlignedPanLock ? .aligned : .free,
+  void _startScrub(DragStartDetails details) {
+    final index = visiblePageIndex;
+    if (index == null) return;
+    _pageIndicatorFocus.requestFocus();
+    _finishVerticalPan(false, false);
+    _scrubStartY = details.globalPosition.dy;
+    _scrubStartProgress = _pageProgress(
+      widget._transformationController.value,
+      index,
+    );
+    setState(() => _scrubbing = true);
+  }
 
-                  // Smoother scrolling fling gesture than the default
-                  interactionEndFrictionCoefficient: 0.1,
+  void _updateScrub(DragUpdateDetails details) {
+    if (!_scrubbing || _pageCount == 0) return;
+    final progress = clampDouble(
+      _scrubStartProgress +
+          (details.globalPosition.dy - _scrubStartY) / _scrubTrackHeight,
+      0,
+      1,
+    );
+    if (_singlePageScroll) {
+      final target = (progress * (_pageCount - 1)).round();
+      if (target != visiblePageIndex) _jumpToPage(target);
+    } else {
+      final controller = widget._transformationController;
+      final matrix = controller.value;
+      final scroll = max(
+        0.0,
+        _documentHeight * matrix.approxScale - containerBounds.maxHeight,
+      );
+      controller.value = _withTranslation(
+        matrix,
+        matrix.entry(0, 3),
+        -scroll * progress,
+      );
+    }
+  }
 
-                  // we need a non-zero boundary margin so we can zoom out
-                  // past the size of the page (for minScale < 1)
-                  boundaryMargin: .symmetric(
-                    vertical: 0,
-                    horizontal: screenSize.width * 2,
+  void _stopScrub() {
+    if (_scrubbing) setState(() => _scrubbing = false);
+  }
+
+  KeyEventResult _onPageIndicatorKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return .ignored;
+    final index = visiblePageIndex;
+    if (index == null) return .ignored;
+    final target = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.arrowLeft => index - 1,
+      LogicalKeyboardKey.arrowDown || LogicalKeyboardKey.arrowRight => index + 1,
+      LogicalKeyboardKey.home => 0,
+      LogicalKeyboardKey.end => _pageCount - 1,
+      _ => null,
+    };
+    if (target != null) {
+      _jumpToPage(min(max(target, 0), _pageCount - 1));
+      return .handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape && _scrubbing) {
+      _stopScrub();
+      return .handled;
+    }
+    return .ignored;
+  }
+
+  String _motionLabel(BuildContext context, String en, String zh, String zhHant) {
+    final locale = Localizations.localeOf(context);
+    if (locale.languageCode != 'zh') return en;
+    return locale.scriptCode == 'Hant' ||
+            const {'HK', 'MO', 'TW'}.contains(locale.countryCode)
+        ? zhHant
+        : zh;
+  }
+
+  Widget _buildPageIndicator() {
+    return AnimatedBuilder(
+      animation: widget._transformationController,
+      builder: (context, _) {
+        final matrix = widget._transformationController.value;
+        final index = _visiblePageAt(matrix);
+        final flipped = stows.editorFlipPageNumber.value;
+        final previous = index > 0 ? () => _jumpToPage(index - 1) : null;
+        final next = index < _pageCount - 1 ? () => _jumpToPage(index + 1) : null;
+        return Positioned(
+          left: 0,
+          right: 0,
+          top: _scrubTrackTop + _pageProgress(matrix, index) * _scrubTrackHeight,
+          child: AnimatedAlign(
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            alignment: flipped ? Alignment.centerLeft : Alignment.centerRight,
+            child: Focus(
+              focusNode: _pageIndicatorFocus,
+              onKeyEvent: _onPageIndicatorKey,
+              child: Semantics(
+                slider: true,
+                label: _motionLabel(
+                  context,
+                  'Drag the page number to navigate',
+                  '拖动页码快速浏览',
+                  '拖曳頁碼快速瀏覽',
+                ),
+                value: '${index + 1} / $_pageCount',
+                decreasedValue: previous == null ? null : '$index / $_pageCount',
+                increasedValue: next == null ? null : '${index + 2} / $_pageCount',
+                onDecrease: previous,
+                onIncrease: next,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.resizeUpDown,
+                  child: GestureDetector(
+                    behavior: .opaque,
+                    dragStartBehavior: .down,
+                    onTap: _pageIndicatorFocus.requestFocus,
+                    onVerticalDragStart: _startScrub,
+                    onVerticalDragUpdate: _updateScrub,
+                    onVerticalDragEnd: (_) => _stopScrub(),
+                    onVerticalDragCancel: _stopScrub,
+                    child: Container(
+                      constraints: const BoxConstraints(
+                        minWidth: 34,
+                        minHeight: 32,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 9),
+                      decoration: BoxDecoration(
+                        color: _scrubbing
+                            ? const Color(0xb3151515)
+                            : const Color(0x80151515),
+                        borderRadius: BorderRadius.horizontal(
+                          left: flipped ? Radius.zero : const Radius.circular(7),
+                          right: flipped ? const Radius.circular(7) : Radius.zero,
+                        ),
+                      ),
+                      child: ExcludeSemantics(
+                        child: Center(
+                          widthFactor: 1,
+                          heightFactor: 1,
+                          child: Text(
+                            '${index + 1}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-
-                  transformationController: widget._transformationController,
-
-                  isDrawGesture: widget.isDrawGesture,
-                  onInteractionEnd: widget.onInteractionEnd,
-                  onDrawStart: widget.onDrawStart,
-                  onDrawUpdate: widget.onDrawUpdate,
-                  onDrawEnd: widget.onDrawEnd,
-
-                  builder: (BuildContext context, Quad viewport) {
-                    return _PagesBuilder(
-                      pages: widget.pages,
-                      pageBuilder: widget.pageBuilder,
-                      placeholderPageBuilder: widget.placeholderPageBuilder,
-                      boundingBox: _axisAlignedBoundingBox(viewport),
-                      containerWidth: containerBounds.maxWidth,
-                    );
-                  },
-                );
-              },
+                ),
+              ),
             ),
           ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPullHint() {
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 24,
+      child: IgnorePointer(
+        child: ValueListenableBuilder(
+          valueListenable: _pullDistance,
+          builder: (context, distance, _) {
+            if (distance <= 8) return const SizedBox.shrink();
+            final ready = distance >= _pullThreshold;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    shape: .circle,
+                    color: ready ? Colors.white : const Color(0xffdddddd),
+                  ),
+                  child: const Icon(
+                    Icons.note_add_outlined,
+                    color: Color(0xff242424),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  ready
+                      ? _motionLabel(
+                          context,
+                          'Release to add a page',
+                          '松开添加页面',
+                          '放開新增頁面',
+                        )
+                      : _motionLabel(
+                          context,
+                          'Pull up to add a page',
+                          '上滑添加页面',
+                          '上滑新增頁面',
+                        ),
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                ),
+              ],
+            );
+          },
         ),
-        Positioned.fill(
-          child: CanvasHud(
-            transformationController: widget._transformationController,
-            zoomLock: zoomLockedValue != null,
-            setZoomLock: (bool zoomLock) => setState(() {
-              zoomLockedValue = zoomLock
-                  ? widget._transformationController.value.approxScale
-                  : null;
-              stows.lastZoomLock.value = zoomLock;
-            }),
-            resetZoom: zoomLockedValue != null ? null : resetZoom,
-            singleFingerPanLock: singleFingerPanLock,
-            setSingleFingerPanLock: (bool singleFingerPanLock) => setState(() {
-              this.singleFingerPanLock = singleFingerPanLock;
-              stows.lastSingleFingerPanLock.value = singleFingerPanLock;
-            }),
-            axisAlignedPanLock: axisAlignedPanLock,
-            setAxisAlignedPanLock: (bool axisAlignedPanLock) => setState(() {
-              this.axisAlignedPanLock = axisAlignedPanLock;
-              stows.lastAxisAlignedPanLock.value = axisAlignedPanLock;
-            }),
-          ),
-        ),
-      ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        containerBounds = bounds;
+        final offsets = <double>[0];
+        for (final page in widget.pages) {
+          offsets.add(
+            offsets.last +
+                _fittedPageHeight(page.size, bounds.maxWidth) +
+                Editor.gapBetweenPages,
+          );
+        }
+        _pageOffsets = offsets;
+        final pullEnabled = _pullEnabled;
+        final reportPan = _pageCount > 0 && (_singlePageScroll || pullEnabled);
+        final controller = widget._transformationController;
+
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Listener(
+              onPointerDown: _listenerPointerEvent,
+              onPointerMove: _listenerPointerEvent,
+              onPointerUp: _listenerPointerUpEvent,
+              onPointerCancel: _listenerPointerUpEvent,
+              onPointerHover: _listenerPointerHoverEvent,
+              child: InteractiveCanvasViewer.builder(
+                minScale: zoomLockedValue ?? CanvasGestureDetector.kMinScale,
+                maxScale: zoomLockedValue ?? CanvasGestureDetector.kMaxScale,
+                panEnabled: !singleFingerPanLock,
+                panAxis: axisAlignedPanLock ? .aligned : .free,
+                panBounds: _pageCount > 0 && _customPan ? _panBounds : null,
+                onVerticalPanUpdate: reportPan ? _updateVerticalPan : null,
+                onVerticalPanEnd: reportPan ? _finishVerticalPan : null,
+
+                // Smoother scrolling fling gesture than the default.
+                interactionEndFrictionCoefficient: 0.1,
+                // Horizontal space is needed to zoom out past the page width.
+                boundaryMargin: .symmetric(horizontal: bounds.maxWidth * 2),
+                transformationController: controller,
+
+                isDrawGesture: widget.isDrawGesture,
+                onInteractionEnd: widget.onInteractionEnd,
+                onDrawStart: widget.onDrawStart,
+                onDrawUpdate: widget.onDrawUpdate,
+                onDrawEnd: widget.onDrawEnd,
+
+                builder: (context, viewport) {
+                  final matrix = controller.value;
+                  final pages = _PagesBuilder(
+                    pages: widget.pages,
+                    pageBuilder: widget.pageBuilder,
+                    placeholderPageBuilder: widget.placeholderPageBuilder,
+                    boundingBox: _axisAlignedBoundingBox(viewport),
+                    containerWidth: bounds.maxWidth,
+                    pageOffsets: offsets,
+                    singlePageIndex: _singlePageScroll && _pageCount > 0
+                        ? _singlePageAt(matrix, bounds.maxHeight)
+                        : null,
+                  );
+                  if (!pullEnabled) return pages;
+                  return ValueListenableBuilder(
+                    valueListenable: _pullDistance,
+                    child: pages,
+                    builder: (context, distance, child) => Transform.translate(
+                      offset: Offset(0, -distance / matrix.approxScale),
+                      child: child,
+                    ),
+                  );
+                },
+              ),
+            ),
+            CanvasHud(
+              transformationController: controller,
+              zoomLock: zoomLockedValue != null,
+              setZoomLock: (bool zoomLock) => setState(() {
+                zoomLockedValue = zoomLock ? controller.value.approxScale : null;
+                stows.lastZoomLock.value = zoomLock;
+              }),
+              resetZoom: zoomLockedValue != null ? null : resetZoom,
+              singleFingerPanLock: singleFingerPanLock,
+              setSingleFingerPanLock: (bool singleFingerPanLock) => setState(() {
+                _finishVerticalPan(false, false);
+                this.singleFingerPanLock = singleFingerPanLock;
+                stows.lastSingleFingerPanLock.value = singleFingerPanLock;
+              }),
+              axisAlignedPanLock: axisAlignedPanLock,
+              setAxisAlignedPanLock: (bool axisAlignedPanLock) => setState(() {
+                this.axisAlignedPanLock = axisAlignedPanLock;
+                stows.lastAxisAlignedPanLock.value = axisAlignedPanLock;
+              }),
+            ),
+            if (_pageCount > 0) _buildPageIndicator(),
+            if (pullEnabled) _buildPullHint(),
+          ],
+        );
+      },
     );
   }
 
   @override
   void dispose() {
+    _motionPrefs.removeListener(_onMotionPrefsChanged);
+    _snapZoomTimer?.cancel();
+    _pullDistance.dispose();
+    _pageIndicatorFocus.dispose();
     CanvasTransformCache.add(
       widget.filePath,
       widget._transformationController.value,
@@ -592,6 +1081,8 @@ class _PagesBuilder extends StatelessWidget {
     required this.placeholderPageBuilder,
     required this.boundingBox,
     required this.containerWidth,
+    required this.pageOffsets,
+    required this.singlePageIndex,
   });
 
   final List<EditorPage> pages;
@@ -600,6 +1091,8 @@ class _PagesBuilder extends StatelessWidget {
   placeholderPageBuilder;
   final Rect boundingBox;
   final double containerWidth;
+  final List<double> pageOffsets;
+  final int? singlePageIndex;
 
   @override
   Widget build(BuildContext context) {
@@ -608,16 +1101,20 @@ class _PagesBuilder extends StatelessWidget {
       const SizedBox.square(dimension: Editor.gapBetweenPages),
     ];
 
-    double topOfPage = Editor.gapBetweenPages * 2;
+    var hiddenHeight = 0.0;
     for (int pageIndex = 0; pageIndex < pages.length; pageIndex++) {
       final page = pages[pageIndex];
-      final pageWidth = min(
-        page.size.width,
-        containerWidth,
-      ); // because of FittedBox
-      final pageHeight = pageWidth / page.size.width * page.size.height;
-      final bottomOfPage = topOfPage + pageHeight;
-
+      final topOfPage = Editor.gapBetweenPages * 2 + pageOffsets[pageIndex];
+      final bottomOfPage = Editor.gapBetweenPages + pageOffsets[pageIndex + 1];
+      if (singlePageIndex != null && singlePageIndex != pageIndex) {
+        page.isRendered = false;
+        hiddenHeight += pageOffsets[pageIndex + 1] - pageOffsets[pageIndex];
+        continue;
+      }
+      if (hiddenHeight > 0) {
+        children.add(SizedBox(height: hiddenHeight));
+        hiddenHeight = 0;
+      }
       final isFocused = page.quill.focusNode.hasFocus;
       final isInViewport =
           boundingBox.bottom >= topOfPage && boundingBox.top <= bottomOfPage;
@@ -631,12 +1128,16 @@ class _PagesBuilder extends StatelessWidget {
       );
 
       children.add(const SizedBox.square(dimension: Editor.gapBetweenPages));
-
-      topOfPage = bottomOfPage + Editor.gapBetweenPages;
+    }
+    if (hiddenHeight > 0) {
+      children.add(SizedBox(height: hiddenHeight));
     }
 
     children.add(const SizedBox.square(dimension: Editor.gapBetweenPages));
-    return Column(children: children);
+    return SizedBox(
+      width: containerWidth,
+      child: Column(children: children),
+    );
   }
 }
 

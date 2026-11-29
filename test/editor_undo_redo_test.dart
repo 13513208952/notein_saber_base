@@ -64,6 +64,7 @@ void main() {
     );
 
     // undo
+    await tester.ensureVisible(find.byIcon(Icons.undo));
     await tester.tap(find.byIcon(Icons.undo));
     await tester.pump();
     expect(editorState.coreInfo.pages.first.strokes, hasLength(0));
@@ -74,6 +75,7 @@ void main() {
     );
 
     // redo
+    await tester.ensureVisible(find.byIcon(Icons.redo));
     await tester.tap(find.byIcon(Icons.redo));
     await tester.pump();
     expect(editorState.coreInfo.pages.first.strokes, hasLength(1));
@@ -84,6 +86,7 @@ void main() {
     );
 
     // undo, then draw again
+    await tester.ensureVisible(find.byIcon(Icons.undo));
     await tester.tap(find.byIcon(Icons.undo));
     await tester.pump();
     expect(editorState.coreInfo.pages.first.strokes, hasLength(0));

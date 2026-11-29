@@ -1,14 +1,25 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/flavor_config.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/data/routes.dart';
+import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/main.dart';
+import 'package:saber/pages/home/browse.dart';
 import 'package:saber/pages/home/home.dart';
+
+import 'utils/test_mock_channel_handlers.dart';
 
 void main() {
   group('Home subpage transition', () {
+    setupMockPathProvider();
+    setUp(() async {
+      await FileManager.init(shouldWatchRootDirectory: false);
+      BrowsePage.overrideChildren = DirectoryChildren(const [], const []);
+    });
+    tearDown(() => BrowsePage.overrideChildren = null);
     for (final brightness in Brightness.values)
       testWidgets(brightness.name, (tester) async {
         FlavorConfig.setup();
@@ -30,22 +41,41 @@ void main() {
         );
         addTearDown(router.dispose);
         await tester.pumpWidget(
-          MaterialApp.router(
-            title: 'Saber',
-            routeInformationProvider: router.routeInformationProvider,
-            routeInformationParser: router.routeInformationParser,
-            routerDelegate: router.routerDelegate,
+          TranslationProvider(
+            child: MaterialApp.router(
+              title: 'Saber',
+              theme: ThemeData(brightness: brightness),
+              routeInformationProvider: router.routeInformationProvider,
+              routeInformationParser: router.routeInformationParser,
+              routerDelegate: router.routerDelegate,
+            ),
           ),
         );
 
-        await tester.tap(find.byIcon(Icons.settings));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+        expect(find.text('No notes yet'), findsOneWidget);
 
-        expect(
-          [find.text('Welcome to Saber'), find.text('Logged out')],
-          [findsOneWidget, findsOneWidget],
+        await tester.tap(find.byIcon(Icons.settings_outlined));
+        await tester.pumpAndSettle();
+        final sheet = find.byType(Dialog);
+        expect(sheet, findsOneWidget);
+        expect(find.text('Flip page number position'), findsOneWidget);
+
+        final advanced = find.text('Advanced settings');
+        await tester.scrollUntilVisible(
+          advanced,
+          250,
+          scrollable: find.descendant(of: sheet, matching: find.byType(Scrollable)),
         );
+        await tester.tap(advanced);
+        await tester.pumpAndSettle();
+
+        expect(sheet, findsNothing);
+        expect(find.text('Logged out'), findsOneWidget);
+
+        router.pop();
+        await tester.pumpAndSettle();
+        expect(find.text('No notes yet'), findsOneWidget);
       });
   });
 }

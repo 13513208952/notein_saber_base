@@ -64,6 +64,9 @@ class EditorCoreInfo {
   /// The file name without its parent directories.
   String get fileName => p.basename(filePath);
 
+  final DateTime? createdAt;
+  String? tag;
+
   AssetCache assetCache;
   int nextImageId;
   Color? backgroundColor;
@@ -100,7 +103,8 @@ class EditorCoreInfo {
 
   @visibleForTesting
   new({required this.filePath, this.readOnlyReason})
-    : nextImageId = 0,
+    : createdAt = DateTime.now(),
+      nextImageId = 0,
       backgroundPattern = stows.lastBackgroundPattern.value,
       lineHeight = stows.lastLineHeight.value,
       lineThickness = stows.lastLineThickness.value,
@@ -110,6 +114,8 @@ class EditorCoreInfo {
   new _({
     required this.filePath,
     required this.readOnlyReason,
+    this.createdAt,
+    this.tag,
     required this.nextImageId,
     this.backgroundColor,
     required this.backgroundPattern,
@@ -175,6 +181,8 @@ class EditorCoreInfo {
     return EditorCoreInfo._(
         filePath: filePath,
         readOnlyReason: readOnlyReason,
+        createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
+        tag: json['tag'] as String?,
         nextImageId: json['ni'] as int? ?? 0,
         backgroundColor: backgroundColor,
         backgroundPattern: CanvasBackgroundPattern.fromName(
@@ -203,8 +211,7 @@ class EditorCoreInfo {
             ? Size(json['w'] as double, json['h'] as double)
             : null,
         onlyFirstPage: onlyFirstPage,
-      )
-      .._sortStrokes();
+      );
   }
 
   /// Old json format is just a list of strokes
@@ -212,7 +219,8 @@ class EditorCoreInfo {
     List<dynamic> json, {
     required this.filePath,
     required bool onlyFirstPage,
-  }) : nextImageId = 0,
+  }) : createdAt = null,
+       nextImageId = 0,
        backgroundPattern = .none,
        lineHeight = stows.lastLineHeight.value,
        lineThickness = stows.lastLineThickness.value,
@@ -225,7 +233,6 @@ class EditorCoreInfo {
       inlineAssets: null,
       onlyFirstPage: onlyFirstPage,
     );
-    _sortStrokes();
   }
 
   static List<EditorPage> _parsePagesJson(
@@ -304,7 +311,7 @@ class EditorCoreInfo {
         while (stroke.pageIndex >= pages.length) {
           pages.add(EditorPage(size: fallbackPageSize));
         }
-        pages[stroke.pageIndex].insertStroke(stroke);
+        pages[stroke.pageIndex].strokes.add(stroke);
       }
     }
 
@@ -339,12 +346,6 @@ class EditorCoreInfo {
           stroke.optimisePoints();
         }
       }
-    }
-  }
-
-  void _sortStrokes() {
-    for (final page in pages) {
-      page.sortStrokes();
     }
   }
 
@@ -482,6 +483,8 @@ class EditorCoreInfo {
       'lt': lineThickness,
       'z': pages.map((EditorPage page) => page.toJson(assets)).toList(),
       'c': initialPageIndex,
+      if (createdAt != null) 'createdAt': createdAt!.toUtc().toIso8601String(),
+      if (tag != null) 'tag': tag,
     };
 
     return (json, assets);
@@ -547,6 +550,8 @@ class EditorCoreInfo {
     return EditorCoreInfo._(
       filePath: filePath ?? this.filePath,
       readOnlyReason: readOnlyReason ?? this.readOnlyReason,
+      createdAt: createdAt,
+      tag: tag,
       nextImageId: nextImageId ?? this.nextImageId,
       backgroundColor: backgroundColor ?? this.backgroundColor,
       backgroundPattern: backgroundPattern ?? this.backgroundPattern,

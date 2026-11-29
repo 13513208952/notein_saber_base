@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:golden_screenshot/golden_screenshot.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:saber/components/theming/saber_theme.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
@@ -16,6 +15,7 @@ void main() {
     setUp(() async {
       await FileManager.init(shouldWatchRootDirectory: false);
     });
+    tearDown(() => BrowsePage.overrideChildren = null);
 
     for (final depth in [0, 1, 4]) {
       final path = switch (depth) {
@@ -24,31 +24,51 @@ void main() {
         _ => '/path/to/a/deep folder',
       };
       group('at $depth depth:', () {
-        testGoldens('Empty', (tester) async {
-          await tester.pumpWidget(_BrowseApp(path: path, children: null));
-          await tester.loadAssets();
+        testWidgets('Empty categories retain navigation and creation', (tester) async {
+          await tester.pumpWidget(_BrowseApp(
+            path: path,
+            children: DirectoryChildren(const [], const []),
+          ));
           await tester.pumpAndSettle();
 
-          await expectLater(
-            find.byType(MaterialApp),
-            matchesGoldenFile('goldens/browse_page_empty_$depth.png'),
-          );
+          expect(find.text('No notes yet'), findsOneWidget);
+          expect(find.byTooltip('New'), findsOneWidget);
+          expect(find.byTooltip('Quick note'), findsOneWidget);
+          expect(find.byIcon(Icons.arrow_back), depth == 0 ? findsNothing : findsOneWidget);
+          await tester.tap(find.text('PDF'));
+          await tester.pumpAndSettle();
+          expect(find.text('No notes yet'), findsOneWidget);
         });
 
-        testGoldens('Non-empty', (tester) async {
+        testWidgets('Folders and notes filter in either layout', (tester) async {
           final children = DirectoryChildren(
             const ['subfolder1', 'subfolder2'],
             const ['file1', 'file2', 'file3'],
           );
-
           await tester.pumpWidget(_BrowseApp(path: path, children: children));
-          await tester.loadAssets();
           await tester.pumpAndSettle();
 
-          await expectLater(
-            find.byType(MaterialApp),
-            matchesGoldenFile('goldens/browse_page_non_empty_$depth.png'),
-          );
+          expect(find.text('subfolder1'), findsOneWidget);
+          expect(find.text('file2'), findsOneWidget);
+          await tester.tap(find.text('Folders'));
+          await tester.pumpAndSettle();
+          expect(find.text('subfolder2'), findsOneWidget);
+          expect(find.text('file2'), findsNothing);
+          await tester.tap(find.text('Notes'));
+          await tester.tap(find.byTooltip('Search'));
+          await tester.pump();
+          await tester.enterText(find.byType(TextField), 'file2');
+          await tester.pumpAndSettle();
+          expect(find.text('file2'), findsWidgets);
+          expect(find.text('file1'), findsNothing);
+          expect(find.text('subfolder1'), findsNothing);
+
+          await tester.tap(find.byTooltip('List layout'));
+          await tester.pumpAndSettle();
+          expect(find.byTooltip('Grid layout'), findsOneWidget);
+          expect(find.byTooltip('More actions for file2'), findsOneWidget);
+          await tester.tap(find.byTooltip('Grid layout'));
+          await tester.pumpAndSettle();
         });
       });
     }
@@ -59,14 +79,12 @@ class _BrowseApp extends StatelessWidget {
   const new({required this.path, required this.children});
 
   final String? path;
-  final DirectoryChildren? children;
+  final DirectoryChildren children;
 
   @override
   Widget build(BuildContext context) {
     BrowsePage.overrideChildren = children;
-    return ScreenshotApp.withConditionalTitlebar(
-      device: GoldenSmallDevices.androidPhone.device,
-      title: 'Saber',
+    return MaterialApp(
       theme: SaberTheme.createThemeFromSeed(Colors.yellow, .light, .android),
       home: BrowsePage(path: path),
     );

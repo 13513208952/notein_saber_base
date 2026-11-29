@@ -23,6 +23,9 @@ class Stroke {
   bool get isEmpty => points.isEmpty;
   int get length => points.length;
 
+  @internal
+  Iterable<PointVector> get centerline => points;
+
   int pageIndex;
   HasSize page;
   final ToolId toolId;

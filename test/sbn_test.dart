@@ -15,7 +15,7 @@ import 'package:saber/data/editor/page.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/flavor_config.dart';
 import 'package:saber/data/prefs.dart';
-import 'package:saber/data/tools/laser_pointer.dart';
+import 'package:saber/data/tools/_tool.dart';
 import 'package:saber/data/tools/select.dart';
 import 'package:saber/data/tools/stroke_properties.dart';
 import 'package:saber/i18n/strings.g.dart';
@@ -36,7 +36,6 @@ void main() {
 
     setUpAll(() => Future.wait([FileManager.init(), PencilShader.init()]));
 
-    const laserSbn = 'v17_laser_pointer.sbn2';
     const pencilSbn = 'v18_pencil.sbn2';
     final sbnExamples =
         Directory('test/sbn_examples/')
@@ -47,8 +46,7 @@ void main() {
                   file.path.endsWith('.sbn') || file.path.endsWith('.sbn2'),
             )
             .map((file) => file.path.substring('test/sbn_examples/'.length))
-            .toList()
-          ..add(laserSbn);
+            .toList();
 
     final gsCheck = Process.runSync('gs', ['--version'], runInShell: true);
     final hasGhostscript = gsCheck.exitCode == 0;
@@ -58,9 +56,7 @@ void main() {
 
     for (final sbnName in sbnExamples) {
       group(sbnName, () {
-        final path = sbnName == laserSbn
-            ? 'test/sbn_examples/v17_squiggles.sbn2'
-            : 'test/sbn_examples/$sbnName';
+        final path = 'test/sbn_examples/$sbnName';
         final pathWithoutExtension = path.substring(0, path.lastIndexOf('.'));
 
         late final EditorCoreInfo coreInfo;
@@ -83,13 +79,7 @@ void main() {
               onlyFirstPage: true,
             );
           }
-          if (sbnName == laserSbn) {
-            final page = coreInfo.pages.first;
-            page.laserStrokes.addAll(
-              page.strokes.map(LaserStroke.convertStroke),
-            );
-            page.strokes.clear();
-          } else if (sbnName == pencilSbn) {
+          if (sbnName == pencilSbn) {
             final select = Select.currentSelect;
             final page = coreInfo.pages.first;
             select
@@ -182,7 +172,7 @@ void main() {
           );
         });
 
-        if (sbnName != laserSbn) {
+        {
           testGoldens('(PDF)', (tester) async {
             final context = await _getBuildContext(tester, page.size);
 
@@ -398,7 +388,7 @@ Widget _buildCanvas({
                     ? selectResult
                     : null,
                 setAsBackground: null,
-                currentTool: LaserPointer.currentLaserPointer,
+                currentTool: Tool.textEditing,
                 currentScale: currentScale,
               ),
             ),

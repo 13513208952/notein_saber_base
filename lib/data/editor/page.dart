@@ -11,7 +11,6 @@ import 'package:saber/components/canvas/image/editor_image.dart';
 import 'package:saber/components/canvas/inner_canvas.dart';
 import 'package:saber/components/canvas/pencil_shader.dart';
 import 'package:saber/data/editor/editor_exporter.dart';
-import 'package:saber/data/tools/laser_pointer.dart';
 import 'package:sbn/has_size.dart';
 
 typedef CanvasKey = GlobalKey<State<InnerCanvas>>;
@@ -55,17 +54,22 @@ class EditorPage extends ChangeNotifier implements HasSize {
   FragmentShader? _pencilShader;
 
   final List<Stroke> strokes;
-  final List<LaserStroke> laserStrokes;
   final List<EditorImage> images;
   final QuillStruct quill;
 
   EditorImage? backgroundImage;
+  String? tag;
+  String? comment;
+  String? outlineTitle;
 
   bool get isEmpty =>
       strokes.isEmpty &&
       images.isEmpty &&
       quill.controller.document.isEmpty() &&
-      backgroundImage == null;
+      backgroundImage == null &&
+      tag == null &&
+      comment == null &&
+      outlineTitle == null;
   bool get isNotEmpty => !isEmpty;
 
   /// The height of the canvas cropped to the content.
@@ -118,13 +122,15 @@ class EditorPage extends ChangeNotifier implements HasSize {
     List<EditorImage>? images,
     QuillStruct? quill,
     this.backgroundImage,
+    this.tag,
+    this.comment,
+    this.outlineTitle,
   }) : assert(
          (size == null) || (width == null && height == null),
          "size and width/height shouldn't both be specified",
        ),
        size = size ?? Size(width ?? defaultWidth, height ?? defaultHeight),
        strokes = strokes ?? [],
-       laserStrokes = [],
        images = images ?? [],
        quill =
            quill ??
@@ -176,6 +182,9 @@ class EditorPage extends ChangeNotifier implements HasSize {
               assetCache: assetCache,
             )
           : null,
+      tag: json['tag'] as String?,
+      comment: json['comment'] as String?,
+      outlineTitle: json['outlineTitle'] as String?,
     );
   }
 
@@ -189,31 +198,10 @@ class EditorPage extends ChangeNotifier implements HasSize {
     if (!quill.controller.document.isEmpty())
       'q': quill.controller.document.toDelta().toJson(),
     if (backgroundImage != null) 'b': backgroundImage?.toJson(assets),
+    if (tag != null) 'tag': tag,
+    if (comment != null) 'comment': comment,
+    if (outlineTitle != null) 'outlineTitle': outlineTitle,
   };
-
-  /// Compares two strokes by pen type, then highlighter color.
-  static int compareStrokes(Stroke a, Stroke b) {
-    final penTypeComparison = a.toolId.id.compareTo(b.toolId.id);
-    if (penTypeComparison != 0) return penTypeComparison;
-    if (a.toolId != .highlighter) return 0;
-    return a.color.toARGB32().compareTo(b.color.toARGB32());
-  }
-
-  /// Inserts a stroke, while keeping the strokes sorted by
-  /// [compareStrokes].
-  void insertStroke(Stroke newStroke) {
-    int index = 0;
-    for (final stroke in strokes) {
-      if (compareStrokes(stroke, newStroke) > 0) {
-        break; // this stroke comes after the new stroke
-      }
-      index++;
-    }
-    strokes.insert(index, newStroke);
-  }
-
-  /// Sorts the strokes by [compareStrokes].
-  void sortStrokes() => strokes.sort(compareStrokes);
 
   static List<Stroke> parseStrokesJson(
     List<dynamic>? strokes, {
@@ -284,7 +272,6 @@ class EditorPage extends ChangeNotifier implements HasSize {
   /// Updates the `pageIndex` fields of this page's strokes/images.
   void updatePageIndex(int pageIndex) {
     for (final stroke in strokes) stroke.pageIndex = pageIndex;
-    for (final stroke in laserStrokes) stroke.pageIndex = pageIndex;
     for (final image in images) image.pageIndex = pageIndex;
     backgroundImage?.pageIndex = pageIndex;
   }
@@ -326,6 +313,9 @@ class EditorPage extends ChangeNotifier implements HasSize {
     images: images ?? this.images,
     quill: quill ?? this.quill,
     backgroundImage: backgroundImage ?? this.backgroundImage,
+    tag: tag,
+    comment: comment,
+    outlineTitle: outlineTitle,
   );
 
   /// Clones this page for use in a screenshot.
