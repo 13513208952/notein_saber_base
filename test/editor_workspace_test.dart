@@ -13,6 +13,8 @@ import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/editor/page.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/flavor_config.dart';
+import 'package:saber/data/tools/eraser.dart';
+import 'package:saber/data/tools/pen.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/data/tools/select.dart';
@@ -304,6 +306,103 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('ink, all eraser modes and rectangle selection cross a page seam',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1000, 750);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final finger = stows.editorFingerDrawing.value;
+    final autosave = stows.autosaveDelay.value;
+    final previousTool = stows.lastTool.value;
+    final oneShot = stows.disableEraserAfterUse.value;
+    stows.editorFingerDrawing.value = true;
+    stows.autosaveDelay.value = -1;
+    stows.disableEraserAfterUse.value = false;
+    addTearDown(() {
+      stows.editorFingerDrawing.value = finger;
+      stows.autosaveDelay.value = autosave;
+      stows.lastTool.value = previousTool;
+      stows.disableEraserAfterUse.value = oneShot;
+    });
+
+    const path = '/Seam';
+    await tester.runAsync(() async {
+      final note = await EditorCoreInfo.loadFromFilePath(path);
+      for (var i = 0; i < 3; i++) {
+        note.pages.add(EditorPage(size: const Size(1000, 290)));
+      }
+      final (bytes, _) = note.saveToBinary(currentPageIndex: 0);
+      await FileManager.writeFile('$path${Editor.extension}', bytes, awaitWrite: true);
+      note.dispose();
+    });
+    await tester.pumpWidget(TranslationProvider(child: const MaterialApp(home: Editor(path: path))));
+    final state = tester.state<EditorState>(findEditorPanes());
+    await _waitFor(tester, () => state.coreInfo.filePath == path &&
+        state.coreInfo.pages[1].renderBox?.attached == true);
+    final pages = state.coreInfo.pages;
+    final top = pages[0].renderBox!.localToGlobal(const Offset(400, 230));
+    final bottom = pages[1].renderBox!.localToGlobal(const Offset(400, 65));
+
+    Future<void> gesture(List<Offset> points) async {
+      final pointer = await tester.startGesture(points.first);
+      for (final point in points.skip(1)) {
+        await pointer.moveTo(point);
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await pointer.up();
+      await tester.pumpAndSettle();
+    }
+
+    state.currentTool = Pen.ballpointPen();
+    await gesture([
+      top, top + const Offset(0, 24), top + const Offset(0, 42), bottom,
+    ]);
+    final original = [pages[0].strokes.single, pages[1].strokes.single];
+    state.undo();
+    expect(pages.take(2).expand((page) => page.strokes), isEmpty);
+    state.redo();
+    expect(pages.take(2).expand((page) => page.strokes), original);
+
+    final up = top - const Offset(0, 28);
+    final down = bottom + const Offset(0, 28);
+    for (final (mode, points) in [
+      (EraserMode.trajectory, [up, top, bottom, down]),
+      (EraserMode.object, [down, bottom, top, up]),
+      (EraserMode.lasso, [
+        up - const Offset(55, 0), up + const Offset(55, 0),
+        down + const Offset(55, 0), down - const Offset(55, 0),
+        up - const Offset(55, 0),
+      ]),
+    ]) {
+      state.currentTool = Eraser(mode: mode, size: 12);
+      await gesture(points);
+      expect(pages.take(2).expand((page) => page.strokes), isEmpty,
+          reason: '$mode should erase ink on both pages');
+      state.undo();
+      expect(pages.take(2).expand((page) => page.strokes), original);
+      state.redo();
+      expect(pages.take(2).expand((page) => page.strokes), isEmpty);
+      state.undo();
+    }
+
+    state.currentTool = Select()..shape = .rectangle;
+    await gesture([
+      up - const Offset(55, 0), up - const Offset(30, -20),
+      down + const Offset(55, 0),
+    ]);
+    final selection = state.currentTool as Select;
+    expect(selection.resultForPage(0)?.strokes, [original[0]]);
+    expect(selection.resultForPage(1)?.strokes, [original[1]]);
+    await tester.tap(find.byTooltip(t.editor.selectionBar.delete));
+    await tester.pumpAndSettle();
+    expect(pages.take(2).expand((page) => page.strokes), isEmpty);
+    state.undo();
+    expect(pages.take(2).expand((page) => page.strokes), original);
+    state.cancelAutosaveAndMarkSaved();
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'standard templates restore paper, orientation and cover but not the title',

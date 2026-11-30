@@ -175,12 +175,11 @@ class const HistoricDelete({
 }
 
 class const HistoricErase({
-  required final int pageIndex,
-  required final List<EraserEdit> edits,
+  required final List<({int pageIndex, List<EraserEdit> edits})> pages,
   final bool restore = true,
 }) extends Historic {
   @override
-  HistoricErase reverse() => .new(pageIndex: pageIndex, edits: edits, restore: !restore);
+  HistoricErase reverse() => .new(pages: pages, restore: !restore);
 }
 
 /// A stroke or image was moved.
@@ -201,6 +200,14 @@ class const HistoricMove({
     strokes: strokes,
     images: images,
     offset: .fromLTRB(-offset.left, -offset.top, -offset.right, -offset.bottom),
+  );
+}
+
+class const HistoricMoveGroup({required final List<HistoricMove> moves})
+    extends Historic {
+  @override
+  HistoricMoveGroup reverse() => .new(
+    moves: [for (final move in moves.reversed) move.reverse()],
   );
 }
 

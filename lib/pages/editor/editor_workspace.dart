@@ -61,7 +61,7 @@ class _EditorWorkspaceState extends State<Editor>
       for (final slot in _slots) {
         final pane = slot.state;
         if (pane == null) continue;
-        if (pane._drawing && pane.currentTool is Pen) {
+        if (pane._drawing) {
           pane.onDrawEnd(ScaleEndDetails());
         }
         if (pane.savingState.value != .saved) unawaited(pane.saveToFile());

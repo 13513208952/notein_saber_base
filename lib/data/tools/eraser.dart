@@ -69,12 +69,7 @@ class Eraser extends Tool {
   List<EraserEdit> finish(List<Stroke> strokes) {
     if (outline?.path case final path?) {
       path.close();
-      for (var i = strokes.length - 1; i >= 0; i--) {
-        if (Select.polygonPercentInside(path, strokes[i].lowQualityPolygon) >
-            Select.minPercentInside) {
-          _replace(strokes, i, const []);
-        }
-      }
+      _eraseWithin(path, strokes);
     }
     outline = null;
     _previous = null;
@@ -82,6 +77,23 @@ class Eraser extends Tool {
     final result = _edits;
     _edits = [];
     return result;
+  }
+
+  List<EraserEdit> eraseWithin(Path path, List<Stroke> strokes) {
+    _eraseWithin(path, strokes);
+    return finish(strokes);
+  }
+
+  void _eraseWithin(Path path, List<Stroke> strokes) {
+    final bounds = path.getBounds();
+    for (var i = strokes.length - 1; i >= 0; i--) {
+      final stroke = strokes[i];
+      if (bounds.overlaps(stroke.lowQualityPath.getBounds()) &&
+          Select.polygonPercentInside(path, stroke.lowQualityPolygon) >
+              Select.minPercentInside) {
+        _replace(strokes, i, const []);
+      }
+    }
   }
 
   void _replace(List<Stroke> strokes, int index, List<Stroke> fragments) {

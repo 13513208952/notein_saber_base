@@ -100,31 +100,62 @@ class _HomeCreateButtonsState extends State<HomeCreateButtons> {
     }
   }
 
-  void _open(String path, {String? pdfPath}) {
+  void _open(String path) {
     if (!mounted) return;
     final router = GoRouter.maybeOf(context);
     if (router != null) {
-      final route = pdfPath == null ? RoutePaths.editFilePath(path) : RoutePaths.editImportPdf(path, pdfPath);
-      router.push<void>(route);
+      router.push<void>(RoutePaths.editFilePath(path));
     } else {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => Editor(path: path, pdfPath: pdfPath)));
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => Editor(path: path)));
     }
   }
 
+  Future<bool> _confirmRenderedPdf({required bool epub}) async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(homeLabel(dialog, 'Import with original layout', '保留原排版导入')),
+        content: Text(epub
+            ? homeLabel(dialog,
+                'Export a PDF from your EPUB reader, then select it here. Saber keeps the rendered pages rather than extracting the text.',
+                '请先在 EPUB 阅读器中将原书导出为 PDF，再在这里选择该 PDF。Saber 保留渲染后的页面，不提取纯文本。')
+            : homeLabel(dialog,
+                'Export a PDF from the Office app, then select it here. This device cannot render Office files directly.',
+                '此设备暂不能直接渲染 Office 文件。请先在 Office 应用中导出 PDF，再在这里选择该 PDF。')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(t.common.cancel)),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(homeLabel(dialog, 'Choose PDF', '选择 PDF')),
+          ),
+        ],
+      ),
+    );
+    return accepted ?? false;
+  }
+
   Future<void> _import(String folder, _CreateAction action) async {
-    final extensions = switch (action) {
+    final office = action == .ppt || action == .doc || action == .excel;
+    final renderedPdf = action == .epub || (office && !canConvertOfficeLocally);
+    if (renderedPdf && !await _confirmRenderedPdf(epub: action == .epub)) return;
+    if (!mounted) return;
+    final extensions = renderedPdf ? const ['pdf'] : switch (action) {
       _CreateAction.pdf => ['pdf'],
       _CreateAction.ppt => ['ppt', 'pptx'],
       _CreateAction.doc => ['doc', 'docx'],
       _CreateAction.excel => ['xls', 'xlsx'],
-      _CreateAction.epub => ['epub'],
       _CreateAction.photo => ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
       _CreateAction.saber => ['sba', 'sbn2', 'sbn'],
       _ => throw ArgumentError.value(action),
     };
-    final files = await FilePicker.pickFiles(
-      type: FileType.custom, allowedExtensions: extensions,
-    );
+    final List<PlatformFile> files;
+    if (action == .photo) {
+      files = await FilePicker.pickFiles(type: .custom, allowedExtensions: extensions);
+    } else {
+      final picked = await FilePicker.pickFile(type: .custom, allowedExtensions: extensions);
+      if (picked == null) return;
+      files = [picked];
+    }
     if (files.isEmpty || !mounted) return;
     final file = files.first;
     final prefix = folder == '/' ? '/' : '$folder/';
@@ -132,16 +163,26 @@ class _HomeCreateButtonsState extends State<HomeCreateButtons> {
     if (FileManager.validateFilename(name) != null || Editor.isReservedPath('$prefix$name')) {
       throw ArgumentError.value(name);
     }
-    if (action == _CreateAction.pdf) {
-      final path = await ReferenceNoteStorage.uniquePath('$prefix$name');
-      _open(path, pdfPath: file.path!);
-    } else if (action == _CreateAction.saber) {
-      final path = await FileManager.importFile(file.path!, prefix);
+    if (action == _CreateAction.saber) {
+      final source = file.path;
+      if (source == null) throw const FormatException('No local copy of the native note');
+      final path = await FileManager.importFile(source, prefix);
       if (path == null) throw const FormatException('Invalid native note');
       _open(path);
     } else {
       final path = await ReferenceNoteStorage.uniquePath('$prefix$name');
-      await importReferenceDocument(path, files, photos: action == _CreateAction.photo);
+      try {
+        await importReferenceDocument(path, files, photos: action == .photo);
+      } catch (error, trace) {
+        FileManager.log.warning('Cannot import ${file.name}', error, trace);
+        if (!mounted) return;
+        final message = office && !renderedPdf
+            ? homeLabel(context, 'Could not render with LibreOffice. Check that it is installed, or export a PDF from Office first.',
+                '无法使用 LibreOffice 渲染。请检查是否已安装，或先在 Office 中导出 PDF。')
+            : homeLabel(context, 'Could not import file', '无法导入文件');
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$message\n${file.name}')));
+        return;
+      }
       _open(path);
     }
   }

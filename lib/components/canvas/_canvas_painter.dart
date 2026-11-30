@@ -134,6 +134,8 @@ class CanvasPainter extends CustomPainter {
 
   void _drawSelection(Canvas canvas) {
     if (currentSelection == null) return;
+    canvas.save();
+    canvas.clipRect(Offset.zero & page.size);
 
     // draw translucent fill
     canvas.drawPath(
@@ -152,6 +154,7 @@ class CanvasPainter extends CustomPainter {
         ..strokeWidth = 3
         ..style = .stroke,
     );
+    canvas.restore();
   }
 
   static const double _pageIndicatorFontSize = 20;

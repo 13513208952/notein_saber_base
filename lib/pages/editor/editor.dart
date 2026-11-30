@@ -15,7 +15,6 @@ import 'package:keybinder/keybinder.dart';
 import 'package:logging/logging.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
-import 'package:pdfrx/pdfrx.dart';
 import 'package:saber/components/canvas/_asset_cache.dart';
 import 'package:saber/components/canvas/_canvas_painter.dart';
 import 'package:saber/components/canvas/_stroke.dart';
@@ -40,6 +39,7 @@ import 'package:saber/components/theming/dynamic_material_app.dart';
 import 'package:saber/components/toolbar/editor_bottom_sheet.dart';
 import 'package:saber/components/toolbar/editor_page_manager.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
+import 'package:saber/data/editor/document_import.dart';
 import 'package:saber/data/editor/editor_exporter.dart';
 import 'package:saber/data/editor/editor_history.dart';
 import 'package:saber/data/editor/page.dart';
@@ -63,6 +63,7 @@ import 'package:super_clipboard/super_clipboard.dart';
 part 'editor_workspace.dart';
 part 'editor_more_options.dart';
 part 'editor_selection_drag.dart';
+part 'editor_page_gestures.dart';
 
 class const _PhotoInfo(final Uint8List bytes, final String extension);
 
@@ -495,17 +496,21 @@ class EditorState extends State<_EditorPane> {
         }
 
       case (final HistoricErase historic):
-        final strokes = coreInfo.pages[historic.pageIndex].strokes;
-        if (historic.restore) {
-          for (final edit in historic.edits.reversed) {
-            strokes.replaceRange(edit.index, edit.index + edit.fragments.length, [edit.original]);
+        for (final (:pageIndex, :edits) in historic.restore
+            ? historic.pages.reversed : historic.pages) {
+          final page = coreInfo.pages[pageIndex];
+          final strokes = page.strokes;
+          if (historic.restore) {
+            for (final edit in edits.reversed) {
+              strokes.replaceRange(edit.index, edit.index + edit.fragments.length, [edit.original]);
+            }
+          } else {
+            for (final edit in edits) {
+              strokes.replaceRange(edit.index, edit.index + 1, edit.fragments);
+            }
           }
-        } else {
-          for (final edit in historic.edits) {
-            strokes.replaceRange(edit.index, edit.index + 1, edit.fragments);
-          }
+          page.redrawStrokes();
         }
-        coreInfo.pages[historic.pageIndex].redrawStrokes();
 
       case (final HistoricPageDelete historic):
         // make sure we already have a (blank/otherwise) page at this index
@@ -593,6 +598,18 @@ class EditorState extends State<_EditorPane> {
           }
         }
 
+      case (final HistoricMoveGroup historic):
+        for (final move in historic.moves) {
+          final delta = Offset(-move.offset.left, -move.offset.top);
+          for (final stroke in move.strokes) {
+            stroke.shift(delta);
+          }
+          for (final image in move.images) {
+            image.dstRect = image.dstRect.shift(delta);
+          }
+          coreInfo.pages[move.pageIndex].redrawStrokes();
+        }
+
       case (final HistoricQuillChange historic):
         final quill = coreInfo.pages[historic.pageIndex].quill;
         quill.controller.undo();
@@ -651,7 +668,11 @@ class EditorState extends State<_EditorPane> {
   var isHovering = true;
   int? dragPageIndex;
   List<Stroke>? _strokeFragments;
-  Offset? _lastPenPoint;
+  Offset? _lastPageStrokePoint;
+  List<({int pageIndex, List<EraserEdit> edits})>? _eraseEdits;
+  Select? _areaGesture;
+  Map<int, SelectResult>? _areaPreview;
+  Rect? _groupMoveBounds;
   PointerDeviceKind? currentPointerKind;
   double? currentPressure;
   bool isDrawGesture(ScaleStartDetails details) {
@@ -706,31 +727,32 @@ class EditorState extends State<_EditorPane> {
     final canRedo = history.canRedo;
     history.canRedo = false;
 
-    if (currentTool is Pen) {
-      _strokeFragments = null;
-      _lastPenPoint = details.focalPoint;
-      (currentTool as Pen).onDragStart(
-        position,
-        page,
-        dragPageIndex!,
-        currentPressure,
-      );
-    } else if (currentTool is Eraser) {
-      (currentTool as Eraser).start(position, dragPageIndex!, page.strokes,
-        pressure: stows.editorEraserPressure.value ? currentPressure : null);
-    } else if (currentTool is Select) {
-      final select = currentTool as Select;
-      if (select.doneSelecting &&
-          select.selectResult.pageIndex == dragPageIndex! &&
-          (select.selectResult.path.contains(position) ||
-              (_workspace._isSplit && _selectionTouches(select.selectResult, position)))) {
-        if (_workspace._isSplit) {
-          history.canRedo = canRedo;
-          _workspace._startSelectionDrag(this, page, select.selectResult, details.focalPoint);
+    final tool = currentTool;
+    final index = dragPageIndex!;
+    _lastPageStrokePoint = details.focalPoint;
+    if (tool is Pen) {
+      tool.onDragStart(position, page, index, currentPressure);
+    } else if (tool is Eraser) {
+      if (tool.mode == .lasso) {
+        _areaGesture = Select()..onDragStart(details.focalPoint, index);
+      } else {
+        tool.start(position, index, page.strokes, pressure: _eraserPressure);
+      }
+    } else if (tool is Select) {
+      history.canRedo = canRedo;
+      final result = tool.resultForPage(index);
+      if (tool.doneSelecting && result != null &&
+          (result.path.contains(position) || _selectionTouches(result, position))) {
+        if (tool.spansPages) {
+          _groupMoveBounds = _selectionMoveBounds(tool);
+        } else if (_workspace._isSplit) {
+          _workspace._startSelectionDrag(this, page, result, details.focalPoint);
         }
       } else {
-        select.onDragStart(position, dragPageIndex!);
-        history.canRedo = true; // selection doesn't affect history
+        tool.unselect();
+        _areaGesture = Select()
+          ..shape = tool.shape
+          ..onDragStart(details.focalPoint, index);
       }
     }
 
@@ -750,108 +772,46 @@ class EditorState extends State<_EditorPane> {
       return;
     }
     if (_workspace._updateSelectionDrag(this, details.focalPoint)) return;
-    if (currentTool case final Pen pen) {
-      _drawPenAcrossPages(pen, details.focalPoint);
+    final tool = currentTool;
+    if (_areaGesture case final area?) {
+      area.onDragUpdate(details.focalPoint);
+      _areaPreview = _projectArea(area);
+      super.setState(() {});
       return;
     }
-    final page = coreInfo.pages[dragPageIndex!];
-    Offset position = page.renderBox!.globalToLocal(details.focalPoint);
-    Offset offset = position - previousPosition;
-
-    if (currentTool is Eraser) {
-      (currentTool as Eraser).update(position, page.strokes,
-        pressure: stows.editorEraserPressure.value ? currentPressure : null);
-      page.redrawStrokes();
-    } else if (currentTool is Select) {
-      final select = currentTool as Select;
-      if (select.doneSelecting) {
-        // Between -1 and 1
-        int pageOffset = 0;
-        if (position.dy > page.size.height + changePageThreshold) {
-          // Selection is dragged past the bottom of the original page
-          if (coreInfo.pages.length > select.selectResult.pageIndex + 1) {
-            offset = Offset(
-              offset.dx,
-              offset.dy - (page.size.height + changePageThreshold),
-            );
-            pageOffset = 1;
-          }
-        } else if (position.dy < -changePageThreshold) {
-          // Selection is dragged past the top of the original page
-          if (select.selectResult.pageIndex > 0) {
-            offset = Offset(
-              offset.dx,
-              offset.dy + (page.size.height + changePageThreshold),
-            );
-            pageOffset = -1;
-          }
-        }
-        for (final stroke in select.selectResult.strokes) {
-          stroke.shift(offset);
-        }
-        for (final image in select.selectResult.images) {
-          image.dstRect = image.dstRect.shift(offset);
-        }
-        select.selectResult.path = select.selectResult.path.shift(offset);
-
-        if (pageOffset != 0) {
-          offset = position - previousPosition;
-          selectionOffsetPage(select, pageOffset);
-          dragPageIndex = onWhichPageIsFocalPoint(details.focalPoint);
-
-          if (dragPageIndex == null) {
-            return;
-          }
-          final pageNew = coreInfo.pages[dragPageIndex!];
-          // Recalculate position according new drag page
-          position = pageNew.renderBox!.globalToLocal(details.focalPoint);
-          // Recalculate the offset as if the selection were always moving to one page. Important for undo/redo
-          offset = Offset(
-            offset.dx,
-            offset.dy - pageOffset * (page.size.height + changePageThreshold),
-          );
-          pageNew.redrawStrokes();
-        }
-      } else {
-        select.onDragUpdate(position);
-      }
-      page.redrawStrokes();
+    if (tool is Pen || tool is Eraser) {
+      _updatePageStroke(tool, details.focalPoint);
+      return;
     }
-    previousPosition = position;
-    moveOffset += offset;
-  }
-
-  void _drawPenAcrossPages(Pen pen, Offset global) {
-    final from = dragPageIndex!;
-    final page = coreInfo.pages[from];
+    if (tool is Select && _groupMoveBounds != null) {
+      _updateGroupMove(tool, details.focalPoint);
+      return;
+    }
+    if (tool is! Select || !tool.doneSelecting) return;
+    final index = dragPageIndex!;
+    final page = coreInfo.pages[index];
     final box = page.renderBox;
     if (box == null || !box.attached) return;
-    final to = onWhichPageIsFocalPoint(global);
-    if (to == null) return;
-    final target = coreInfo.pages[to];
-    final targetBox = target.renderBox!;
-    if (from != to) {
-      final previous = _lastPenPoint ?? global;
-      Offset seam(RenderBox render, double edge) {
-        final a = render.globalToLocal(previous);
-        final b = render.globalToLocal(global);
-        final part = a.dy == b.dy ? 1.0 : ((edge - a.dy) / (b.dy - a.dy)).clamp(0.0, 1.0);
-        return Offset(a.dx + (b.dx - a.dx) * part, edge);
-      }
-      pen.onDragUpdate(seam(box, to > from ? page.size.height : 0), currentPressure);
-      final finished = pen.onDragEnd();
-      if (finished != null && !finished.isEmpty) {
-        page.strokes.add(finished);
-        (_strokeFragments ??= []).add(finished);
-        page.redrawStrokes();
-      }
-      dragPageIndex = to;
-      pen.onDragStart(seam(targetBox, to > from ? 0 : target.size.height), target, to, currentPressure);
-      setState(() {});
+    var position = box.globalToLocal(details.focalPoint);
+    var offset = position - previousPosition;
+    final result = tool.selectResult;
+    final direction = position.dy > page.size.height + changePageThreshold
+        ? 1
+        : position.dy < -changePageThreshold ? -1 : 0;
+    final next = index + direction;
+    final nextBox = direction != 0 && next >= 0 && next < coreInfo.pages.length
+        ? coreInfo.pages[next].renderBox : null;
+    if (nextBox != null && nextBox.attached) {
+      position = nextBox.globalToLocal(details.focalPoint);
+      offset = position - previousPosition;
+      selectionOffsetPage(tool, direction);
+      dragPageIndex = next;
+      coreInfo.pages[next].redrawStrokes();
     }
-    pen.onDragUpdate(targetBox.globalToLocal(global), currentPressure);
-    _lastPenPoint = global;
-    target.redrawStrokes();
+    _shiftSelection(result, offset);
+    page.redrawStrokes();
+    previousPosition = position;
+    moveOffset += offset;
   }
 
   bool moveStrokeToPage(Stroke stroke, int pageIndexOrig, int pageIndexDest) {
@@ -933,63 +893,68 @@ class EditorState extends State<_EditorPane> {
       dragPageIndex = null;
       return;
     }
-    final page = coreInfo.pages[dragPageIndex!];
-    bool shouldSave = true;
+    final index = dragPageIndex!;
+    final area = _areaGesture;
+    _areaPreview = null;
+    _areaGesture = null;
+    _lastPageStrokePoint = null;
+    bool shouldSave = false;
     setState(() {
-      if (currentTool is Pen) {
-        final newStroke = (currentTool as Pen).onDragEnd();
+      final tool = currentTool;
+      if (tool is Pen) {
+        final newStroke = tool.onDragEnd();
         final fragments = _strokeFragments;
         _strokeFragments = null;
-        _lastPenPoint = null;
+        final strokes = fragments ?? <Stroke>[];
         if (newStroke != null && !newStroke.isEmpty) {
           if (fragments == null && stows.autoStraightenLines.value && newStroke.isStraightLine()) {
             newStroke.convertToLine();
           }
-          createPage(newStroke.pageIndex);
-          page.strokes.add(newStroke);
+          coreInfo.pages[index].strokes.add(newStroke);
+          strokes.add(newStroke);
         }
-        final strokes = fragments ?? <Stroke>[];
-        if (newStroke != null && !newStroke.isEmpty) strokes.add(newStroke);
         if (strokes.isNotEmpty) {
+          createPage(strokes.fold(0, (last, stroke) => math.max(last, stroke.pageIndex)));
           history.recordChange(HistoricAdd(strokes: strokes, images: const []));
+          shouldSave = true;
         }
-      } else if (currentTool is Eraser) {
-        final erased = (currentTool as Eraser).finish(page.strokes);
+      } else if (tool is Eraser) {
+        if (area != null) {
+          for (final result in _projectArea(area, complete: true).values) {
+            final page = coreInfo.pages[result.pageIndex];
+            _recordErase(result.pageIndex, tool.eraseWithin(result.path, page.strokes));
+          }
+        } else {
+          _recordErase(index, tool.finish(coreInfo.pages[index].strokes));
+        }
         if (stylusButtonWasPressed || stows.disableEraserAfterUse.value) {
-          // restore previous tool
           stylusButtonWasPressed = false;
           currentTool = _lastNonEraserTool;
         }
-        if (erased.isEmpty) return;
-        history.recordChange(HistoricErase(pageIndex: dragPageIndex!, edits: erased));
-        page.redrawStrokes();
-      } else if (currentTool is Select) {
-        if (moveOffset == .zero) return;
-        final select = currentTool as Select;
-        if (select.doneSelecting) {
-          history.recordChange(
-            HistoricMove(
-              pageIndex: select.selectResult.pageIndex,
-              prevPageIndex: select.selectResult.pageIndexStart!,
-              strokes: select.selectResult.strokes,
-              images: select.selectResult.images,
-              offset: .fromLTRB(
-                moveOffset.dx,
-                moveOffset.dy,
-                moveOffset.dx,
-                moveOffset.dy,
-              ),
-            ),
-          );
-          select.selectResult.pageIndexStart = select.selectResult.pageIndex;
-        } else {
-          shouldSave = false;
-          select.onDragEnd(page.strokes, page.images);
-
-          if (select.selectResult.isEmpty) {
-            _selection.unselect();
-          }
+        if (_eraseEdits case final edits?) {
+          history.recordChange(HistoricErase(pages: edits));
+          _eraseEdits = null;
+          shouldSave = true;
         }
+      } else if (tool is Select) {
+        if (area != null) {
+          final results = _projectArea(area, complete: true)
+            ..removeWhere((_, result) => result.isEmpty);
+          tool.selectPages(results);
+        } else if (tool.doneSelecting && moveOffset != .zero) {
+          final move = Rect.fromPoints(moveOffset, moveOffset);
+          if (tool.spansPages) {
+            history.recordChange(HistoricMoveGroup(moves: [
+              for (final result in tool.selectedPages) _selectionMove(result, move),
+            ]));
+          } else {
+            final result = tool.selectResult;
+            history.recordChange(_selectionMove(result, move));
+            result.pageIndexStart = result.pageIndex;
+          }
+          shouldSave = true;
+        }
+        _groupMoveBounds = null;
       }
     });
     dragPageIndex = null;
@@ -1419,49 +1384,46 @@ class EditorState extends State<_EditorPane> {
     );
     if (file == null) return false;
 
-    return importPdfFromFilePath(file.path!);
+    final path = file.path;
+    if (path == null) {
+      _showPdfImportError(file.name, const FileSystemException('No local file'));
+      return false;
+    }
+    return importPdfFromFilePath(path);
   }
 
   Future<bool> importPdfFromFilePath(String path) async {
-    final pdfDocument = await coreInfo.assetCache.pdfDocumentCache.load(path);
-    if (pdfDocument.pages.isEmpty) {
+    final note = coreInfo;
+    final List<EditorPage> newPages;
+    try {
+      newPages = await readPdfPages(note, path, onLoad: () {
+        if (mounted) _setState();
+      });
+    } catch (error, trace) {
+      _showPdfImportError(p.basename(path), error, trace);
       return false;
+    }
+    if (!mounted || coreInfo != note || note.readOnly) {
+      for (final page in newPages) {
+        page.dispose();
+      }
+      return false;
+    }
+    if (note.pages.isNotEmpty && !note.pages.last.isEmpty) {
+      createPage(note.pages.length - 1);
     }
 
     // insert before the empty page
     final startPageIndex = coreInfo.pages.length - 1;
-    final newPages = <EditorPage>[];
-
-    for (final pdfPage in pdfDocument.pages) {
-      assert(pdfPage.pageNumber >= 1, 'pdfrx page numbers start at 1');
-
-      // Resize to a similar size to other pages
-      final pageSize = EditorPage.normalizePageSize(
-        pdfPage.width,
-        pdfPage.height,
-      );
-
-      final pageIndex = coreInfo.pages.length - 1;
-      final page = EditorPage(
-        size: pageSize,
-        backgroundImage: PdfEditorImage(
-          id: coreInfo.nextImageId++,
-          pdfBytes: null,
-          pdfFile: File(path),
-          pdfPage: pdfPage.pageNumber - 1,
-          pageIndex: pageIndex,
-          pageSize: pageSize,
-          naturalSize: pdfPage.size,
-          onMoveImage: onMoveImage,
-          onDeleteImage: onDeleteImage,
-          onMiscChange: autosaveAfterDelay,
-          onLoad: () => setState(() {}),
-          assetCache: coreInfo.assetCache,
-        ),
-      );
-      coreInfo.pages.insert(pageIndex, page);
-      listenToQuillChanges(page.quill, pageIndex);
-      newPages.add(page);
+    for (final (i, page) in newPages.indexed) {
+      final index = startPageIndex + i;
+      page.updatePageIndex(index);
+      page.backgroundImage!
+        ..onMoveImage = onMoveImage
+        ..onDeleteImage = onDeleteImage
+        ..onMiscChange = autosaveAfterDelay;
+      coreInfo.pages.insert(index, page);
+      listenToQuillChanges(page.quill, index);
     }
 
     history.recordChange(
@@ -1470,9 +1432,22 @@ class EditorState extends State<_EditorPane> {
 
     if (mounted) setState(() {});
 
-    autosaveAfterDelay();
+    try {
+      await saveToFile();
+    } catch (error, trace) {
+      _showPdfImportError(p.basename(path), error, trace);
+      return false;
+    }
 
-    return true;
+    return savingState.value == .saved;
+  }
+
+  void _showPdfImportError(String name, Object error, [StackTrace? trace]) {
+    log.warning('Cannot import PDF: $name', error, trace);
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+      content: Text('${context.panelText('Could not import PDF', '无法导入 PDF')}: $name'),
+    ));
   }
 
   Future paste() async {
@@ -1612,40 +1587,7 @@ class EditorState extends State<_EditorPane> {
             final select = currentTool as Select;
             if (!select.doneSelecting) return;
 
-            setState(() {
-              final page = coreInfo.pages[select.selectResult.pageIndex];
-              final strokes = select.selectResult.strokes;
-              final images = select.selectResult.images;
-
-              const duplicationFeedbackOffset = Offset(25, -25);
-
-              final duplicatedStrokes = strokes.map((stroke) {
-                return stroke.copy()..shift(duplicationFeedbackOffset);
-              }).toList();
-
-              final duplicatedImages = images.map((image) {
-                return image.copy()
-                  ..id = coreInfo.nextImageId++
-                  ..dstRect = image.dstRect.shift(duplicationFeedbackOffset);
-              }).toList();
-
-              page.strokes.addAll(duplicatedStrokes);
-              page.images.addAll(duplicatedImages);
-
-              select.selectResult = select.selectResult.copyWith(
-                strokes: duplicatedStrokes,
-                images: duplicatedImages,
-                path: select.selectResult.path.shift(duplicationFeedbackOffset),
-              );
-
-              history.recordChange(
-                HistoricAdd(
-                  strokes: duplicatedStrokes,
-                  images: duplicatedImages,
-                ),
-              );
-              autosaveAfterDelay();
-            });
+            _duplicateSelections(select);
           },
           deleteSelection: () {
             final select = currentTool as Select;
@@ -1653,25 +1595,7 @@ class EditorState extends State<_EditorPane> {
               return;
             }
 
-            setState(() {
-              final page = coreInfo.pages[select.selectResult.pageIndex];
-              final strokes = select.selectResult.strokes;
-              final images = select.selectResult.images;
-
-              for (final stroke in strokes) {
-                page.strokes.remove(stroke);
-              }
-              for (final image in images) {
-                page.images.remove(image);
-              }
-
-              select.unselect();
-
-              history.recordChange(
-                HistoricDelete(strokes: strokes, images: images),
-              );
-              autosaveAfterDelay();
-            });
+            _deleteSelections(select);
           },
           setColor: _setInkColor,
           quillFocus: quillFocus,
@@ -1716,13 +1640,14 @@ class EditorState extends State<_EditorPane> {
           stows.lastBallpointPenColor.value = color.toARGB32();
         }
       case final Select selection when selection.doneSelecting:
-        final strokes = selection.selectResult.strokes;
-        if (strokes.isEmpty) return;
+        final strokes = selection.selectedPages.expand((result) => result.strokes);
         final changes = <Stroke, Change<Color>>{};
         for (final stroke in strokes) {
           changes[stroke] = Change(previous: stroke.color, current: color);
           stroke.color = color;
+          coreInfo.pages[stroke.pageIndex].redrawStrokes();
         }
+        if (changes.isEmpty) return;
         history.recordChange(HistoricColorChange(
           pageIndex: strokes.first.pageIndex, colorChanges: changes,
         ));
@@ -2169,14 +2094,13 @@ class EditorState extends State<_EditorPane> {
       hiddenSelection: hidden,
       currentSelection: () {
         if (hidden != null) return null;
-        if (currentTool case final Eraser eraser) {
-          final outline = eraser.outline;
-          return outline?.pageIndex == pageIndex ? outline : null;
+        if (_areaGesture != null) {
+          return _areaPreview?[pageIndex];
         }
-        if (currentTool is! Select) return null;
-        final selectResult = (currentTool as Select).selectResult;
-        if (selectResult.pageIndex != pageIndex) return null;
-        return selectResult;
+        return switch (currentTool) {
+          final Select select => select.resultForPage(pageIndex),
+          _ => null,
+        };
       }(),
       setAsBackground: (EditorImage image) {
         if (page.backgroundImage != null) {

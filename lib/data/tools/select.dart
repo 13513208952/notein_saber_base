@@ -16,13 +16,34 @@ class Select extends Tool {
   /// for it to be selected.
   static const minPercentInside = 0.7;
 
-  var selectResult = SelectResult(
+  var _selectResult = SelectResult(
     pageIndex: -1,
     strokes: const [],
     images: const [],
     path: Path(),
     pageIndexStart: null,
   );
+  Map<int, SelectResult>? _acrossPages;
+
+  SelectResult get selectResult => _selectResult;
+  set selectResult(SelectResult result) {
+    _selectResult = result;
+    _acrossPages = null;
+  }
+
+  bool get spansPages => _acrossPages != null;
+  Iterable<SelectResult> get selectedPages => _acrossPages?.values ?? [_selectResult];
+
+  SelectResult? resultForPage(int index) =>
+      _acrossPages?[index] ??
+      (_selectResult.pageIndex == index ? _selectResult : null);
+
+  void selectPages(Map<int, SelectResult> results) {
+    if (results.isEmpty) return unselect();
+    _selectResult = results.values.first;
+    _acrossPages = results.length > 1 ? results : null;
+    doneSelecting = true;
+  }
   var doneSelecting = false;
   SelectionShape shape = .freehand;
   Offset _origin = .zero;
@@ -33,22 +54,24 @@ class Select extends Tool {
 
   void unselect() {
     doneSelecting = false;
+    _acrossPages = null;
     selectResult.pageIndex = -1;
   }
 
   Color? getDominantStrokeColor() {
     if (!doneSelecting) return null;
-    if (selectResult.strokes.isEmpty) return null;
 
     final colorDistribution = <Color, int>{};
-    for (final stroke in selectResult.strokes) {
-      colorDistribution.update(
-        stroke.color,
-        (value) => value + stroke.length,
-        ifAbsent: () => stroke.length,
-      );
+    for (final result in selectedPages) {
+      for (final stroke in result.strokes) {
+        colorDistribution.update(
+          stroke.color,
+          (value) => value + stroke.length,
+          ifAbsent: () => stroke.length,
+        );
+      }
     }
-    assert(colorDistribution.isNotEmpty);
+    if (colorDistribution.isEmpty) return null;
 
     return colorDistribution.entries.reduce((a, b) {
       return a.value > b.value ? a : b;
@@ -83,26 +106,8 @@ class Select extends Tool {
   /// Selects complete objects when any part intersects the selection area.
   void onDragEnd(List<Stroke> strokes, List<EditorImage> images) {
     selectResult.path.close();
+    selectResult.collect(strokes, images);
     doneSelecting = true;
-
-    final selection = selectResult.path;
-    final bounds = selection.getBounds();
-    bool intersects(Path object) => !Path.combine(
-      PathOperation.intersect, selection, object,
-    ).getBounds().isEmpty;
-
-    for (final stroke in strokes) {
-      final outline = stroke.lowQualityPath;
-      if (bounds.overlaps(outline.getBounds()) && intersects(outline)) {
-        selectResult.strokes.add(stroke);
-      }
-    }
-    for (final image in images) {
-      final rect = image.dstRect;
-      if (bounds.overlaps(rect) && intersects(Path()..addRect(rect))) {
-        selectResult.images.add(image);
-      }
-    }
   }
 
   static double polygonPercentInside(Path selection, List<Offset> polygon) {
@@ -130,6 +135,26 @@ class SelectResult {
     required this.path,
     required this.pageIndexStart,
   });
+
+  void collect(List<Stroke> pageStrokes, List<EditorImage> pageImages) {
+    final bounds = path.getBounds();
+    bool intersects(Path object) => !Path.combine(
+      PathOperation.intersect, path, object,
+    ).getBounds().isEmpty;
+
+    for (final stroke in pageStrokes) {
+      final outline = stroke.lowQualityPath;
+      if (bounds.overlaps(outline.getBounds()) && intersects(outline)) {
+        strokes.add(stroke);
+      }
+    }
+    for (final image in pageImages) {
+      final rect = image.dstRect;
+      if (bounds.overlaps(rect) && intersects(Path()..addRect(rect))) {
+        images.add(image);
+      }
+    }
+  }
 
   bool get isEmpty {
     return strokes.isEmpty && images.isEmpty;
