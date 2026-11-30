@@ -9,7 +9,6 @@ import 'package:saber/components/home/home_layout_button.dart';
 import 'package:saber/components/home/sort_button.dart';
 import 'package:saber/components/navbar/responsive_navbar.dart';
 import 'package:saber/data/codecs/base64_codec.dart';
-import 'package:saber/data/flavor_config.dart';
 import 'package:saber/data/quota.dart';
 import 'package:saber/data/sentry/sentry_consent.dart';
 import 'package:saber/data/tools/highlighter.dart';
@@ -145,7 +144,7 @@ class Stows {
     'editorEraserPressure', false, volatile: !_isOnMainIsolate,
   );
   final editorPullToAddPage = PlainStow(
-    'editorPullToAddPage', false, volatile: !_isOnMainIsolate,
+    'editorPullToAddPage', true, volatile: !_isOnMainIsolate,
   );
   final editorFlipPageNumber = PlainStow(
     'editorFlipPageNumber', false, volatile: !_isOnMainIsolate,
@@ -164,7 +163,7 @@ class Stows {
   );
   final editorAutoInvert = PlainStow(
     'editorAutoInvert',
-    true,
+    false,
     volatile: !_isOnMainIsolate,
   );
   final preferGreyscale = PlainStow(
@@ -180,11 +179,6 @@ class Stows {
   final autosaveDelay = PlainStow(
     'autosaveDelay',
     10000,
-    volatile: !_isOnMainIsolate,
-  );
-  final shapeRecognitionDelay = PlainStow(
-    'shapeRecognitionDelay',
-    500,
     volatile: !_isOnMainIsolate,
   );
   final autoStraightenLines = PlainStow(
@@ -281,13 +275,21 @@ class Stows {
         Pen.highlighterOptions,
         fromJson: _strokeOptionsFromJson,
         volatile: !_isOnMainIsolate,
-      ),
-      lastShapePenOptions = PlainStow.json(
-        'lastShapePenProperties',
-        Pen.shapePenOptions,
-        fromJson: _strokeOptionsFromJson,
-        volatile: !_isOnMainIsolate,
       );
+  static List<double> _widthPresetsFromJson(Object json) =>
+      (json as List).map((width) => (width as num).toDouble()).toList();
+  final fountainWidthPresets = PlainStow.json(
+    'fountainWidthPresets', const [.5, .7, 1.0],
+    fromJson: _widthPresetsFromJson, volatile: !_isOnMainIsolate,
+  );
+  final highlighterWidthPresets = PlainStow.json(
+    'highlighterWidthPresets', const [.5, .7, 1.0],
+    fromJson: _widthPresetsFromJson, volatile: !_isOnMainIsolate,
+  );
+  final ballpointWidthPresets = PlainStow.json(
+    'ballpointWidthPresets', const [.5, .7, 1.0],
+    fromJson: _widthPresetsFromJson, volatile: !_isOnMainIsolate,
+  );
   final lastFountainPenColor = PlainStow(
         'lastFountainPenColor',
         Colors.black.toARGB32(),
@@ -301,11 +303,6 @@ class Stows {
       lastHighlighterColor = PlainStow(
         'lastHighlighterColor',
         Colors.yellow.withAlpha(Highlighter.alpha).toARGB32(),
-        volatile: !_isOnMainIsolate,
-      ),
-      lastShapePenColor = PlainStow(
-        'lastShapePenColor',
-        Colors.black.toARGB32(),
         volatile: !_isOnMainIsolate,
       );
   final lastBackgroundPattern = PlainStow(
@@ -390,17 +387,6 @@ class Stows {
     'lastStorageQuota',
     null,
     codec: const QuotaCodec(),
-    volatile: !_isOnMainIsolate,
-  );
-
-  final shouldCheckForUpdates = PlainStow(
-    'shouldCheckForUpdates',
-    FlavorConfig.shouldCheckForUpdatesByDefault && !Platform.isLinux,
-    volatile: !_isOnMainIsolate,
-  );
-  final shouldAlwaysAlertForUpdates = PlainStow(
-    'shouldAlwaysAlertForUpdates',
-    kDebugMode ? true : false,
     volatile: !_isOnMainIsolate,
   );
 

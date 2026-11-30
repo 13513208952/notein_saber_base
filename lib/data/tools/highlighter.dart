@@ -12,11 +12,9 @@ class Highlighter extends Pen {
         sizeMax: 100,
         sizeStep: 10,
         icon: highlighterIcon,
-        options: stows.lastHighlighterOptions.value.copyWith(
-          simulatePressure: false,
-        ),
+        options: stows.lastHighlighterOptions.value,
         pressureEnabled: false,
-        color: Colors.yellow.withAlpha(Highlighter.alpha),
+        color: Color(stows.lastHighlighterColor.value).withAlpha(Highlighter.alpha),
         toolId: .highlighter,
       );
 

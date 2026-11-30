@@ -23,9 +23,10 @@ enum _TemplateFace { cover, paper }
 Future<String?> createStandardReferenceNote(BuildContext context, String folder) async {
   final theme = referenceHomeTheme(context);
   await ReferenceNoteStorage.ready();
+  final defaultPath = await FileManager.newFilePath(folder == '/' ? '/' : '$folder/');
   if (!context.mounted) return null;
   final draft = await Navigator.of(context).push<_NoteDraft>(MaterialPageRoute(
-    builder: (_) => Theme(data: theme, child: const _TemplatePage()),
+    builder: (_) => Theme(data: theme, child: _TemplatePage(defaultTitle: p.posix.basename(defaultPath))),
     fullscreenDialog: true,
   ));
   return draft == null ? null : _createNote(folder, draft);
@@ -33,7 +34,7 @@ Future<String?> createStandardReferenceNote(BuildContext context, String folder)
 
 Future<String> createQuickReferenceNote(BuildContext context, String folder) => _createNote(
   folder,
-  _NoteDraft(title: homeLabel(context, 'Quick note', '快速笔记'), color: homePaper),
+  const _NoteDraft(title: '', color: homePaper),
 );
 
 Future<String> _createNote(String folder, _NoteDraft draft) async {
@@ -236,7 +237,9 @@ String _patternName(BuildContext context, CanvasBackgroundPattern pattern) => sw
 };
 
 class _TemplatePage extends StatefulWidget {
-  const _TemplatePage();
+  const _TemplatePage({required this.defaultTitle});
+
+  final String defaultTitle;
 
   @override
   State<_TemplatePage> createState() => _TemplatePageState();
@@ -423,7 +426,7 @@ class _TemplatePageState extends State<_TemplatePage> {
       controller: _title,
       maxLength: 80,
       decoration: InputDecoration(
-        hintText: homeLabel(context, 'Enter a title', '请输入标题'),
+        hintText: widget.defaultTitle,
         counterText: '',
         border: const OutlineInputBorder(),
         isDense: true,

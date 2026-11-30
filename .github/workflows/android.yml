@@ -118,8 +118,7 @@ jobs:
         run: |
           flutter build appbundle \
             --dart-define=FLAVOR="Google Play" \
-            --dart-define=APP_STORE="Google Play" \
-            --dart-define=UPDATE_CHECK="false"
+            --dart-define=APP_STORE="Google Play"
 
           mkdir -p output
           mv build/app/outputs/bundle/release/app-release.aab output/Saber.aab

@@ -99,9 +99,10 @@ class FolderPalette extends StatelessWidget {
 }
 
 class HomeEmptyState extends StatelessWidget {
-  const HomeEmptyState({super.key, required this.filtered});
+  const HomeEmptyState({super.key, required this.filtered, this.bottomInset = 0});
 
   final bool filtered;
+  final double bottomInset;
 
   @override
   Widget build(BuildContext context) {
@@ -111,7 +112,7 @@ class HomeEmptyState extends StatelessWidget {
       builder: (context, constraints) => SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
           18,
-          (constraints.maxHeight * .30).clamp(12.0, 290.0).toDouble(),
+          (constraints.maxHeight + bottomInset - size.height * .5715).clamp(12.0, double.infinity),
           18,
           100,
         ),

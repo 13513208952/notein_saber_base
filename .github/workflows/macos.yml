@@ -83,8 +83,7 @@ jobs:
         run: |
           flutter build macos \
             --dart-define=FLAVOR="App Store" \
-            --dart-define=APP_STORE="App Store" \
-            --dart-define=UPDATE_CHECK="false"
+            --dart-define=APP_STORE="App Store"
 
       - name: Package for App Store
         id: package

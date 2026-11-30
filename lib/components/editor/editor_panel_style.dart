@@ -33,16 +33,19 @@ class EditorPanelSearch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
     child: Semantics(
       label: label,
       child: TextField(
         controller: controller,
         onChanged: onChanged,
         textInputAction: TextInputAction.search,
+        style: const TextStyle(fontSize: 13),
         decoration: InputDecoration(
           hintText: label,
-          prefixIcon: const Icon(Icons.search, size: 20),
+          prefixIcon: const Icon(Icons.search, size: 17),
+          prefixIconConstraints: const BoxConstraints(minWidth: 35, minHeight: 32),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
           isDense: true,
           filled: true,
           fillColor: context.editorPanelInput,

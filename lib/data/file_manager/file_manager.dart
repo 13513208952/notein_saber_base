@@ -7,7 +7,6 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:intl/intl.dart' show DateFormat;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -731,12 +730,16 @@ class FileManager {
   static Future<String> newFilePath([String parentPath = '/']) async {
     assert(parentPath.endsWith('/'));
 
-    final DateTime now = DateTime.now();
-    final String filePath =
-        '$parentPath${DateFormat("yy-MM-dd").format(now)} '
-        '${t.editor.untitled}';
-
-    return await suffixFilePathToMakeItUnique(filePath);
+    final prefix = LocaleSettings.currentLocale.languageCode == 'zh'
+        ? '新笔记'
+        : 'New note ';
+    for (var number = 1; ; number++) {
+      final path = '$parentPath$prefix${number.toRadixString(16)}';
+      if (!doesFileExist('$path${Editor.extension}') &&
+          !doesFileExist('$path${Editor.extensionOldJson}')) {
+        return path;
+      }
+    }
   }
 
   /// Returns a unique file path by appending a number to the end of the [filePath].

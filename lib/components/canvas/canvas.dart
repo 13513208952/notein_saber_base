@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:one_dollar_unistroke_recognizer/one_dollar_unistroke_recognizer.dart';
 import 'package:onyxsdk_pen/onyxsdk_pen.dart';
 import 'package:saber/components/canvas/_stroke.dart';
 import 'package:saber/components/canvas/image/editor_image.dart';
@@ -20,10 +19,10 @@ class Canvas extends StatelessWidget {
     required this.textEditing,
     required this.coreInfo,
     required this.currentStroke,
-    required this.currentStrokeDetectedShape,
     required this.currentSelection,
     required this.setAsBackground,
     required this.currentTool,
+    this.showPageIndicator = true,
     required this.currentScale,
     this.placeholder = false,
   });
@@ -35,8 +34,8 @@ class Canvas extends StatelessWidget {
   final bool textEditing;
   final EditorCoreInfo coreInfo;
   final Stroke? currentStroke;
-  final RecognizedUnistroke? currentStrokeDetectedShape;
   final SelectResult? currentSelection;
+  final bool showPageIndicator;
 
   final void Function(EditorImage image)? setAsBackground;
 
@@ -52,8 +51,6 @@ class Canvas extends StatelessWidget {
       case ToolId.ballpointPen:
         return OnyxStrokeStyle.pen;
       case ToolId.highlighter:
-        return OnyxStrokeStyle.disabled;
-      case ToolId.shapePen:
         return OnyxStrokeStyle.disabled;
       case ToolId.eraser:
         return OnyxStrokeStyle.disabled;
@@ -119,7 +116,7 @@ class Canvas extends StatelessWidget {
                       textEditing: textEditing,
                       coreInfo: coreInfo,
                       currentStroke: currentStroke,
-                      currentStrokeDetectedShape: currentStrokeDetectedShape,
+                      showPageIndicator: showPageIndicator,
                       currentSelection: currentSelection,
                       setAsBackground: setAsBackground,
                       currentToolIsSelect: currentTool.toolId == ToolId.select,

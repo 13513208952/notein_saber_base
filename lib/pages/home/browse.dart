@@ -53,7 +53,6 @@ class BrowsePage extends StatefulWidget {
 }
 
 class _BrowsePageState extends State<BrowsePage> {
-  final _key = GlobalKey<ScaffoldState>();
   final _query = TextEditingController();
   final _scroll = ScrollController();
   final _selected = <String>{};
@@ -234,7 +233,6 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   void _openView(_LibraryView view, {String? tag}) {
-    _key.currentState?.closeDrawer();
     final wasNested = _folder != '/';
     setState(() {
       _view = view;
@@ -342,9 +340,6 @@ class _BrowsePageState extends State<BrowsePage> {
       final compact = size.width <= 660;
       final list = stows.homeLayout.value == HomeLayout.list;
       return Scaffold(
-        key: _key,
-        drawer: _drawer(context),
-        drawerScrimColor: const Color(0xaa000000),
         body: SafeArea(child: Column(children: [
           _header(context, compact),
           _toolbar(context, compact, list),
@@ -386,8 +381,9 @@ class _BrowsePageState extends State<BrowsePage> {
         ])),
         floatingActionButton: _selecting || _view == _LibraryView.trash ? null : Padding(
           padding: EdgeInsetsDirectional.only(
-            end: (size.width * .03 - 16).clamp(0.0, 40.0).toDouble(),
-            bottom: (size.height * (compact ? .05 : .155) - 16).clamp(0.0, 145.0).toDouble(),
+            end: (size.width * (compact ? .05 : .03) - 16).clamp(0.0, 40.0),
+            bottom: (size.height * (compact ? .05 : .155) - 16 -
+                MediaQuery.paddingOf(context).bottom).clamp(0.0, 145.0),
           ),
           child: HomeCreateButtons(folder: _folder, onFolder: () => _createFolder(context)),
         ),
@@ -397,8 +393,9 @@ class _BrowsePageState extends State<BrowsePage> {
   );
 
   Widget _header(BuildContext context, bool compact) => Container(
-    height: compact ? 62 : 88,
-    padding: EdgeInsets.fromLTRB(compact ? 4 : 14, compact ? 0 : 22, compact ? 4 : 14, 0),
+    height: compact ? 56 : (MediaQuery.sizeOf(context).width * .056 -
+        MediaQuery.viewPaddingOf(this.context).top).clamp(42.0, 88.0),
+    padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 14),
     decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0x0bffffff)))),
     child: Stack(alignment: Alignment.center, children: [
       Semantics(label: t.home.tabs.home, child: const Icon(Icons.home_outlined, size: 24)),
@@ -407,7 +404,7 @@ class _BrowsePageState extends State<BrowsePage> {
           IconButton(
             tooltip: MaterialLocalizations.of(context).openAppDrawerTooltip,
             icon: const Icon(Icons.menu),
-            onPressed: () => _key.currentState?.openDrawer(),
+            onPressed: () => _showLibraryMenu(context),
           ),
           IgnorePointer(child: ExcludeSemantics(child: IconButton(
             tooltip: homeLabel(context, 'Notifications', '通知'),
@@ -424,8 +421,8 @@ class _BrowsePageState extends State<BrowsePage> {
               _selecting = !_selecting;
               _selected.clear();
             }),
-            icon: const Icon(Icons.check_box_outlined),
-            selectedIcon: const Icon(Icons.check_box),
+            icon: const Icon(Icons.task_alt),
+            selectedIcon: const Icon(Icons.check_circle),
           ),
           IconButton(
             tooltip: homeLabel(context, 'Search', '搜索'),
@@ -514,7 +511,8 @@ class _BrowsePageState extends State<BrowsePage> {
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: compact
           ? Column(children: [SizedBox(height: 48, child: categories), Align(alignment: AlignmentDirectional.centerEnd, child: actions)])
-          : SizedBox(height: 76, child: Stack(alignment: Alignment.center, children: [
+          : SizedBox(height: (MediaQuery.sizeOf(context).width * .0485).clamp(48.0, 76.0),
+            child: Stack(alignment: Alignment.center, children: [
               Align(alignment: Alignment.center, child: categories),
               Align(alignment: AlignmentDirectional.centerEnd, child: actions),
             ])),
@@ -574,9 +572,14 @@ class _BrowsePageState extends State<BrowsePage> {
     ];
     if (sort == _Sort.nameDescending) folders.sort((a, b) => b.toLowerCase().compareTo(a.toLowerCase()));
     if (folders.isEmpty && filtered.isEmpty) {
-      return HomeEmptyState(filtered: term.isNotEmpty || _color != null || _view == _LibraryView.favorites || _view == _LibraryView.trash || _view == _LibraryView.tag);
+      return HomeEmptyState(
+        bottomInset: MediaQuery.paddingOf(context).bottom,
+        filtered: term.isNotEmpty || _color != null || _view != _LibraryView.all,
+      );
     }
-    final padding = EdgeInsets.fromLTRB(compact ? 12 : 28, compact ? 8 : 19, compact ? 12 : 28, 180);
+    final width = MediaQuery.sizeOf(context).width;
+    final side = compact ? 12.0 : width * .031;
+    final padding = EdgeInsets.fromLTRB(side, compact ? 8 : width * .017, side, 180);
     final count = folders.length + filtered.length;
     Widget buildCard(BuildContext context, int index) {
       if (index < folders.length) {
@@ -611,10 +614,10 @@ class _BrowsePageState extends State<BrowsePage> {
             controller: _scroll,
             padding: padding,
             itemCount: count,
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 175,
-              mainAxisExtent: 245,
-              crossAxisSpacing: 15,
+            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: compact ? 145 : (width * .105).clamp(108, 168),
+              mainAxisExtent: compact ? 207 : (width * .1135).clamp(100, 178) + 71,
+              crossAxisSpacing: compact ? 15 : (width * .018).clamp(12, 26),
               mainAxisSpacing: 14,
             ),
             itemBuilder: buildCard,
@@ -629,25 +632,47 @@ class _BrowsePageState extends State<BrowsePage> {
     _LibraryView.tag => _tag ?? '',
   };
 
-  Widget _drawer(BuildContext context) {
+  void _showLibraryMenu(BuildContext context) {
+    final theme = Theme.of(context);
+    Navigator.of(context).push<void>(_LibraryMenuRoute(
+      dismissLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      reduceMotion: MediaQuery.disableAnimationsOf(context),
+      builder: (sheet) => Theme(
+        data: theme,
+        child: StatefulBuilder(builder: (context, update) => _drawer(
+          context,
+          () => Navigator.of(sheet).pop(),
+          update,
+        )),
+      ),
+    ));
+  }
+
+  Widget _drawer(BuildContext context, VoidCallback close, StateSetter update) {
     final tags = {...ReferenceNoteStorage.tags, ..._notes.map((note) => note.tag).whereType<String>()}.toList()..sort();
-    return Drawer(
-      width: (MediaQuery.sizeOf(context).width * .86).clamp(1.0, 300.0).toDouble(),
-      backgroundColor: homeBackground,
-      shape: const RoundedRectangleBorder(),
-      child: SafeArea(child: ListView(padding: const EdgeInsets.only(top: 18), children: [
+    Future<void> editTag([String? previous]) async {
+      await _editTag(context, previous: previous);
+      if (context.mounted) update(() {});
+    }
+    return Material(
+      color: homeBackground,
+      elevation: 9,
+      child: SafeArea(child: ListView(padding: const EdgeInsets.only(top: 16), children: [
         for (final (view, icon) in const [
           (_LibraryView.all, Icons.apps),
           (_LibraryView.recent, Icons.history),
           (_LibraryView.favorites, Icons.favorite),
           (_LibraryView.trash, Icons.delete_outline),
         ])
-          _drawerRow(icon, _viewLabel(context, view), () => _openView(view), selected: _view == view),
+          _drawerRow(icon, _viewLabel(context, view), () {
+            close();
+            _openView(view);
+          }),
         const Divider(height: 1),
         _drawerRow(
           _showTags ? Icons.keyboard_arrow_down : Icons.chevron_right,
           homeLabel(context, 'My tags', '我的标签'),
-          () => setState(() => _showTags = !_showTags),
+          () => update(() => _showTags = !_showTags),
           trailing: tags.isEmpty ? null : TextButton(
             style: TextButton.styleFrom(foregroundColor: homeMuted, padding: EdgeInsets.zero),
             onPressed: () async {
@@ -656,15 +681,18 @@ class _BrowsePageState extends State<BrowsePage> {
                 title: Text(homeLabel(dialog, 'Edit tags', '编辑标签')),
                 children: [for (final tag in tags) SimpleDialogOption(onPressed: () => Navigator.pop(dialog, tag), child: Text(tag))],
               ));
-              if (tag != null && context.mounted) await _editTag(context, previous: tag);
+              if (tag != null && context.mounted) await editTag(tag);
             },
             child: Text(homeLabel(context, 'Edit tags', '编辑标签')),
           ),
         ),
         if (_showTags) ...[
           for (final tag in tags)
-            _drawerRow(Icons.local_offer_outlined, tag, () => _openView(_LibraryView.tag, tag: tag), selected: _view == _LibraryView.tag && _tag == tag),
-          _drawerRow(Icons.add_circle_outline, homeLabel(context, 'New tag', '创建新标签'), () => _editTag(context)),
+            _drawerRow(Icons.local_offer_outlined, tag, () {
+              close();
+              _openView(_LibraryView.tag, tag: tag);
+            }),
+          _drawerRow(Icons.add_circle_outline, homeLabel(context, 'New tag', '创建新标签'), editTag),
         ],
         const Divider(height: 1),
         Padding(
@@ -674,31 +702,29 @@ class _BrowsePageState extends State<BrowsePage> {
         _drawerRow(
           Icons.sync,
           stows.loggedIn ? homeLabel(context, 'Cloud sync', '云同步') : homeLabel(context, 'Cloud sync (off)', '云同步（已关闭）'),
-          () {
-            _key.currentState?.closeDrawer();
-            GoRouter.maybeOf(context)?.push<void>(RoutePaths.login);
-          },
+          null,
         ),
         _drawerRow(Icons.backup_outlined, homeLabel(context, 'Automatic backup (off)', '自动备份（已关闭）'), null),
         _drawerRow(Icons.sd_storage_outlined, homeLabel(context, 'Manual backup', '手动备份'), () {
-          _key.currentState?.closeDrawer();
-          referenceHomeOperation(context, () => ReferenceNoteActions.backup(context));
+          close();
+          referenceHomeOperation(this.context, () => ReferenceNoteActions.backup(this.context));
         }),
         _drawerRow(Icons.draw_outlined, t.home.tabs.whiteboard, () {
-          _key.currentState?.closeDrawer();
-          GoRouter.maybeOf(context)?.go(HomeRoutes.routes[2].path);
+          final router = GoRouter.maybeOf(this.context);
+          close();
+          router?.go(HomeRoutes.routes[2].path);
         }),
       ])),
     );
   }
 
-  Widget _drawerRow(IconData icon, String text, VoidCallback? onTap, {bool selected = false, Widget? trailing}) => ListTile(
-    contentPadding: const EdgeInsetsDirectional.symmetric(horizontal: 25),
-    minTileHeight: 61,
-    selected: selected,
-    selectedTileColor: const Color(0xff282828),
-    leading: Icon(icon, size: 22),
-    title: Text(text, style: const TextStyle(fontSize: 17), overflow: TextOverflow.ellipsis),
+  Widget _drawerRow(IconData icon, String text, VoidCallback? onTap, {Widget? trailing}) => ListTile(
+    contentPadding: const EdgeInsetsDirectional.symmetric(horizontal: 26),
+    minTileHeight: 52,
+    minLeadingWidth: 20,
+    horizontalTitleGap: 17,
+    leading: Icon(icon, size: 19, color: const Color(0xffeeeeee)),
+    title: Text(text, style: const TextStyle(fontSize: 14, color: Color(0xffeeeeee)), overflow: TextOverflow.ellipsis),
     trailing: trailing,
     onTap: onTap,
   );
@@ -749,6 +775,53 @@ class _BrowsePageState extends State<BrowsePage> {
             onPressed: paths.isEmpty ? null : () => referenceHomeOperation(context, () => ReferenceNoteActions.export(context, paths)),
           ),
         ]),
+      ),
+    );
+  }
+}
+
+class _LibraryMenuRoute extends PopupRoute<void> {
+  _LibraryMenuRoute({required this.builder, required this.dismissLabel, required this.reduceMotion});
+
+  final WidgetBuilder builder;
+  final String dismissLabel;
+  final bool reduceMotion;
+
+  @override
+  Color get barrierColor => const Color(0xaa000000);
+
+  @override
+  bool get barrierDismissible => true;
+
+  @override
+  String get barrierLabel => dismissLabel;
+
+  @override
+  Duration get transitionDuration => reduceMotion ? Duration.zero : const Duration(milliseconds: 250);
+
+  @override
+  Duration get reverseTransitionDuration => reduceMotion ? Duration.zero : const Duration(milliseconds: 220);
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) =>
+      builder(context);
+
+  @override
+  Widget buildTransitions(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
+    final curve = animation.status == AnimationStatus.reverse
+        ? const FlippedCurve(Cubic(.4, 0, 1, 1))
+        : const Cubic(.2, 0, 0, 1);
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: SizedBox(
+        width: (MediaQuery.sizeOf(context).width * .86).clamp(1.0, 300.0),
+        height: double.infinity,
+        child: SlideTransition(
+          textDirection: Directionality.of(context),
+          position: animation.drive(CurveTween(curve: curve))
+              .drive(Tween(begin: const Offset(-1, 0), end: Offset.zero)),
+          child: child,
+        ),
       ),
     );
   }

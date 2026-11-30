@@ -124,6 +124,9 @@ void main() {
         });
 
         testGoldens('(Dark)', (tester) async {
+          final previous = stows.editorAutoInvert.value;
+          stows.editorAutoInvert.value = true;
+          addTearDown(() => stows.editorAutoInvert.value = previous);
           await tester.runAsync(
             () => _precacheImages(
               context: tester.binding.rootElement!,
@@ -223,8 +226,9 @@ void main() {
           // will have poor contrast against the white page background:
           // https://github.com/saber-notes/saber/issues/1877
           testGoldens('(Dark uninverted)', (tester) async {
+            final previous = stows.editorAutoInvert.value;
             stows.editorAutoInvert.value = false;
-            addTearDown(() => stows.editorAutoInvert.value = true);
+            addTearDown(() => stows.editorAutoInvert.value = previous);
 
             await tester.runAsync(
               () => _precacheImages(
@@ -383,7 +387,6 @@ Widget _buildCanvas({
                 textEditing: false,
                 coreInfo: coreInfo,
                 currentStroke: null,
-                currentStrokeDetectedShape: null,
                 currentSelection: selectResult.pageIndex == 0
                     ? selectResult
                     : null,

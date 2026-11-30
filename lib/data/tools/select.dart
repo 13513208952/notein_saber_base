@@ -80,50 +80,29 @@ class Select extends Tool {
     }
   }
 
-  /// Adds the indices of any [strokes] that are inside the selection area
-  /// to [selectResult.indices].
+  /// Selects complete objects when any part intersects the selection area.
   void onDragEnd(List<Stroke> strokes, List<EditorImage> images) {
     selectResult.path.close();
     doneSelecting = true;
 
-    for (int i = 0; i < strokes.length; i++) {
-      final stroke = strokes[i];
-      final percentInside = polygonPercentInside(
-        selectResult.path,
-        stroke.lowQualityPolygon,
-      );
-      if (percentInside > minPercentInside) {
+    final selection = selectResult.path;
+    final bounds = selection.getBounds();
+    bool intersects(Path object) => !Path.combine(
+      PathOperation.intersect, selection, object,
+    ).getBounds().isEmpty;
+
+    for (final stroke in strokes) {
+      final outline = stroke.lowQualityPath;
+      if (bounds.overlaps(outline.getBounds()) && intersects(outline)) {
         selectResult.strokes.add(stroke);
       }
     }
-
-    for (int i = 0; i < images.length; i++) {
-      final image = images[i];
-      final percentInside = rectPercentInside(selectResult.path, image.dstRect);
-      if (percentInside >= minPercentInside) {
+    for (final image in images) {
+      final rect = image.dstRect;
+      if (bounds.overlaps(rect) && intersects(Path()..addRect(rect))) {
         selectResult.images.add(image);
       }
     }
-  }
-
-  static double rectPercentInside(Path selection, Rect rect) {
-    const int gridSize = 5;
-    final gridCellWidth = rect.width / (gridSize - 1);
-    final gridCellHeight = rect.height / (gridSize - 1);
-
-    int pointsInside = 0;
-    for (int x = 0; x < gridSize; x++) {
-      for (int y = 0; y < gridSize; y++) {
-        if (selection.contains(
-          Offset(rect.left + gridCellWidth * x, rect.top + gridCellHeight * y),
-        )) {
-          pointsInside++;
-        }
-      }
-    }
-
-    // times 1.25 because the grid is not very accurate
-    return pointsInside / (gridSize * gridSize) * 1.25;
   }
 
   static double polygonPercentInside(Path selection, List<Offset> polygon) {

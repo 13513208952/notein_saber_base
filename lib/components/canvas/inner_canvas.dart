@@ -1,7 +1,6 @@
 import 'package:defer_pointer/defer_pointer.dart';
 import 'package:flutter_quill/flutter_quill.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:one_dollar_unistroke_recognizer/one_dollar_unistroke_recognizer.dart';
 import 'package:saber/components/canvas/_canvas_background_painter.dart';
 import 'package:saber/components/canvas/_canvas_painter.dart';
 import 'package:saber/components/canvas/_stroke.dart';
@@ -28,7 +27,6 @@ class InnerCanvas extends StatefulWidget {
     required this.coreInfo,
     this.previewQuill,
     required this.currentStroke,
-    required this.currentStrokeDetectedShape,
     required this.currentSelection,
     this.setAsBackground,
     this.onRenderObjectChange,
@@ -45,7 +43,6 @@ class InnerCanvas extends StatefulWidget {
   final EditorCoreInfo coreInfo;
   final QuillStruct? previewQuill;
   final Stroke? currentStroke;
-  final RecognizedUnistroke? currentStrokeDetectedShape;
   final SelectResult? currentSelection;
   final void Function(EditorImage image)? setAsBackground;
   final ValueChanged<RenderObject>? onRenderObjectChange;

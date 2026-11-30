@@ -63,9 +63,11 @@ class const SyncingButton({super.key}) extends HookWidget {
         minWidth: kMinInteractiveDimension,
         minHeight: kMinInteractiveDimension,
       ),
-      icon: Stack(
-        alignment: .center,
-        children: [
+      icon: SizedBox.square(
+        dimension: 28,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
           Positioned.fill(
             child: TickerMode(
               enabled: showProgress,
@@ -79,17 +81,13 @@ class const SyncingButton({super.key}) extends HookWidget {
               ),
             ),
           ),
-          const Padding(
-            padding: .all(4),
-            child: AspectRatio(
-              aspectRatio: 1,
-              child: AdaptiveIcon(
-                icon: Icons.sync,
-                cupertinoIcon: CupertinoIcons.arrow_2_circlepath,
-              ),
+            const AdaptiveIcon(
+              icon: Icons.sync,
+              cupertinoIcon: CupertinoIcons.arrow_2_circlepath,
+              size: 20,
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

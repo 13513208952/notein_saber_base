@@ -83,7 +83,10 @@ class Pen extends Tool {
     currentStroke = Stroke(
       color: color,
       pressureEnabled: pressureEnabled,
-      options: options.copyWith(isComplete: false),
+      options: options.copyWith(
+        isComplete: false,
+        simulatePressure: pressureEnabled && options.simulatePressure,
+      ),
       pageIndex: pageIndex,
       page: page,
       toolId: toolId,
@@ -114,8 +117,6 @@ class Pen extends Tool {
 
   static StrokeOptions get fountainPenOptions => defaultOptions.copyWith();
   static StrokeOptions get ballpointPenOptions => defaultOptions.copyWith();
-  static StrokeOptions get shapePenOptions =>
-      defaultOptions.copyWith(smoothing: 0, streamline: 0);
   static StrokeOptions get highlighterOptions =>
       defaultOptions.copyWith(size: 50);
 }

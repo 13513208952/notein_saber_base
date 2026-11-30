@@ -1,3 +1,4 @@
+import 'package:intl/intl.dart' show DateFormat;
 import 'package:material_ui/material_ui.dart';
 import 'package:saber/components/home/reference_home_style.dart';
 import 'package:saber/components/home/reference_note_creation.dart';
@@ -25,6 +26,8 @@ class PreviewCard extends StatelessWidget {
   final ReferenceDocument? document;
   final Color? folderColor;
 
+  static final _dateFormat = DateFormat('yy/MM/dd');
+
   @override
   Widget build(BuildContext context) {
     final note = document;
@@ -35,13 +38,13 @@ class PreviewCard extends StatelessWidget {
         Text(Localizations.localeOf(context).languageCode == 'zh'
             ? '$pageCount页'
             : '$pageCount ${pageCount == 1 ? 'page' : 'pages'}'),
-      if (date != null) Text(MaterialLocalizations.of(context).formatCompactDate(date)),
+      if (date != null) Text(_dateFormat.format(date)),
     ];
-    final title = Text(name, maxLines: 1, overflow: TextOverflow.ellipsis);
+    final title = Text(name, maxLines: 2, overflow: TextOverflow.ellipsis);
     final more = Builder(builder: (anchor) => IconButton(
       tooltip: homeLabel(anchor, 'More actions for $name', '$name · 更多操作'),
       onPressed: () => onMore(anchor),
-      icon: const Icon(Icons.more_horiz, size: 21),
+      icon: Icon(list ? Icons.more_horiz : Icons.more_vert, size: 17),
     ));
     final checkbox = Checkbox(
       value: selected,
@@ -50,6 +53,8 @@ class PreviewCard extends StatelessWidget {
     );
     final cover = _Cover(document: note, folderColor: folderColor);
     final style = DefaultTextStyle.of(context).style.copyWith(color: homeMuted, fontSize: 12);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final coverWidth = screenWidth <= 660 ? 92.0 : (screenWidth * .0804).clamp(72.0, 126.0);
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(6),
       side: selected ? const BorderSide(color: homeAccent) : BorderSide.none,
@@ -89,9 +94,9 @@ class PreviewCard extends StatelessWidget {
                     child: Stack(
                       children: [
                         Align(
-                          alignment: Alignment.bottomCenter,
+                          alignment: Alignment.topCenter,
                           child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 126, maxHeight: 178),
+                            constraints: BoxConstraints(maxWidth: coverWidth, maxHeight: coverWidth * 178 / 126),
                             child: AspectRatio(aspectRatio: 126 / 178, child: cover),
                           ),
                         ),
@@ -100,13 +105,26 @@ class PreviewCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  Padding(padding: const EdgeInsets.fromLTRB(7, 12, 7, 0), child: title),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 42),
+                    child: Stack(alignment: Alignment.center, children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center),
+                      ),
+                      if (!selecting || onSelect == null)
+                        PositionedDirectional(
+                          end: -7,
+                          child: SizedBox.square(dimension: 34, child: more),
+                        ),
+                    ]),
+                  ),
                   SizedBox(
-                    height: 40,
+                    height: 27,
                     child: Row(children: [
                       Expanded(
                         child: Padding(
-                          padding: const EdgeInsets.only(left: 5),
+                          padding: const EdgeInsets.symmetric(horizontal: 7),
                           child: DefaultTextStyle(style: style, child: Wrap(
                             spacing: 8,
                             runSpacing: 2,
@@ -115,7 +133,6 @@ class PreviewCard extends StatelessWidget {
                           )),
                         ),
                       ),
-                      if (!selecting || onSelect == null) more,
                     ]),
                   ),
                 ]),

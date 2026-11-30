@@ -33,7 +33,7 @@ class EditorCoreInfo {
   /// - 19: Assets are now stored in separate files, and added the `sba` file format.
   /// - 18: [Pencil] tool introduced
   /// - 17: [PdfEditorImage] introduced
-  /// - 16: [ShapePen] tool introduced
+  /// - 16: Shape strokes introduced
   /// - 15: Tablature background pattern
   /// - 14: Store images as BsonBinary
   /// - 13: Save points as BsonBinary

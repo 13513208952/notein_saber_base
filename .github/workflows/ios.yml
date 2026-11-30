@@ -81,7 +81,6 @@ jobs:
           flutter build ipa \
             --dart-define=FLAVOR="App Store" \
             --dart-define=APP_STORE="App Store" \
-            --dart-define=UPDATE_CHECK="false" \
             --export-options-plist=$HOME/export_options.plist
 
       - name: Move IPA

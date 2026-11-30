@@ -17,6 +17,20 @@ void main() {
     stows.editorPullToAddPage.value = false;
   });
 
+  testWidgets('fit width fills the viewport and restores centered paper', (tester) async {
+    final (canvas, _) = await _mountCanvas(tester);
+    final paper = find.byKey(const ValueKey('paper-0'));
+    expect(tester.getSize(paper).width, 500);
+    canvas.toggleFitWidth();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(paper).width, closeTo(800, .1));
+    expect(tester.getRect(paper).left, closeTo(0, .1));
+    canvas.toggleFitWidth();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(paper).width, closeTo(500, .1));
+    expect(tester.getRect(paper).left, closeTo(150, .1));
+  });
+
   testWidgets('page number scrubs, flips sides, and supports keyboard input', (
     tester,
   ) async {

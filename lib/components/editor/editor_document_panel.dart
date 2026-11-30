@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart' show DateFormat;
 import 'package:material_ui/material_ui.dart';
 import 'package:saber/components/editor/editor_panel_style.dart';
 import 'package:saber/components/home/reference_note_actions.dart';
@@ -35,6 +36,7 @@ class EditorDocumentOverlay extends StatefulWidget {
 enum _DocumentSort { createdNewest, modifiedNewest, nameAscending }
 
 class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
+  static final _dateFormat = DateFormat('yy/MM/dd');
   final _search = TextEditingController();
   final _focus = FocusScopeNode(debugLabel: 'Editor document list');
   final _documentsByPath = <String, Future<ReferenceDocument>>{};
@@ -220,7 +222,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
         child: Column(
           children: [
             SizedBox(
-              height: 68,
+              height: 65,
               child: Row(
                 children: [
                   const SizedBox(width: 12),
@@ -231,11 +233,12 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                       context.panelText('Documents', '文档列表'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                   ),
-                  PopupMenuButton<_DocumentSort>(
-                    icon: const Icon(Icons.sort),
+                  SizedBox(width: 34, child: PopupMenuButton<_DocumentSort>(
+                    icon: const Icon(Icons.sort, size: 18),
                     tooltip: t.home.sort.sortBy,
                     initialValue: _sort,
                     onSelected: (sort) => setState(() => _sort = sort),
@@ -247,12 +250,12 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                           child: Text(_sortLabel(sort)),
                         ),
                     ],
-                  ),
-                  IconButton(
+                  )),
+                  SizedBox(width: 34, child: IconButton(
                     tooltip: dismissLabel,
-                    icon: const Icon(Icons.close, size: 19),
+                    icon: const Icon(Icons.close, size: 17),
                     onPressed: widget.onClose,
-                  ),
+                  )),
                 ],
               ),
             ),
@@ -277,7 +280,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                     ),
                   ),
                   PopupMenuButton<bool>(
-                    icon: const Icon(Icons.more_horiz),
+                    icon: const Icon(Icons.more_vert, size: 18),
                     tooltip: context.panelText('More ways to create', '更多新建方式'),
                     onSelected: (quick) => quick
                         ? widget.onCreateQuick()
@@ -355,8 +358,8 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                   child: Column(
                     children: [
                       SizedBox(
-                        width: 114,
-                        height: 146,
+                        width: 92,
+                        height: 130,
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             color: document.cover ?? document.color ?? const Color(0xfffcfcfc),
@@ -364,7 +367,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                             boxShadow: const [BoxShadow(color: Color(0x44000000), blurRadius: 4)],
                           ),
                           child: preview == null
-                              ? const _MissingCover()
+                              ? null
                               : ClipRRect(
                                   borderRadius: BorderRadius.circular(2),
                                   child: Image.file(
@@ -373,7 +376,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                                     fit: BoxFit.contain,
                                     cacheWidth: 240,
                                     excludeFromSemantics: true,
-                                    errorBuilder: (_, _, _) => const _MissingCover(),
+                                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
                                   ),
                                 ),
                         ),
@@ -385,17 +388,21 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
                       ),
-                      if (pages != null || date != null) Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 4),
-                        child: Text(
-                          [
-                            if (pages != null) context.panelText('$pages pages', '$pages页'),
-                            if (date != null) MaterialLocalizations.of(context).formatShortDate(date),
-                          ].join('  ·  '),
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.bodySmall,
+                      if (pages != null || date != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 3, 18, 0),
+                          child: DefaultTextStyle.merge(
+                            style: const TextStyle(fontSize: 11, color: Color(0xffa8a8a8)),
+                            child: Wrap(
+                              spacing: 12,
+                              alignment: WrapAlignment.spaceBetween,
+                              children: [
+                                if (pages != null) Text(context.panelText('$pages pages', '$pages页')),
+                                if (date != null) Text(_dateFormat.format(date)),
+                              ],
+                            ),
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -406,7 +413,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
             end: 0,
             bottom: 6,
             child: Builder(builder: (anchor) => IconButton(
-              icon: const Icon(Icons.more_horiz, size: 18),
+              icon: const Icon(Icons.more_vert, size: 17),
               visualDensity: VisualDensity.compact,
               tooltip: context.panelText(
                 '${document.name} · More actions',
@@ -427,14 +434,4 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
       ),
     );
   }
-}
-
-class _MissingCover extends StatelessWidget {
-  const _MissingCover();
-
-  @override
-  Widget build(BuildContext context) => const Icon(
-    Icons.description_outlined,
-    color: Color(0xff767676),
-  );
 }

@@ -107,11 +107,7 @@ class CanvasGestureDetector extends StatefulWidget {
       pages: pages,
       screenWidth: screenWidth,
     );
-    transformationController.value = Matrix4.translationValues(
-      0,
-      stows.editorSinglePageScroll.value ? topOfPage : topOfPage + 50,
-      0,
-    );
+    transformationController.value = Matrix4.translationValues(0, topOfPage, 0);
   }
 
   static int getPageIndex({
@@ -141,7 +137,6 @@ double _fittedPageHeight(Size page, double width) =>
 class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
   var containerBounds = const BoxConstraints();
 
-  static const _pageInset = Editor.gapBetweenPages * 2;
   static const _pageTurnThreshold = 52.0;
   final _pageIndicatorFocus = FocusNode(debugLabel: 'Canvas page number');
   final _pullDistance = ValueNotifier(0.0);
@@ -154,7 +149,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
   List<double> _pageOffsets = const [0];
   int get _pageCount => _pageOffsets.length - 1;
   double get _documentHeight =>
-      _pageOffsets.last + Editor.gapBetweenPages * 3;
+      _pageOffsets.last + Editor.gapBetweenPages;
   bool _singlePageScroll = stows.editorSinglePageScroll.value;
   bool _freePaper = stows.editorFreePaper.value;
   bool get _pullEnabled =>
@@ -184,23 +179,17 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     return low;
   }
 
-  double _singlePageInset(double scale, double height) =>
-      min(_pageInset * scale, height / 2);
-
-  int _singlePageAt(Matrix4 matrix, double height) {
-    final scale = matrix.approxScale;
-    final inset = _singlePageInset(scale, height);
-    return _pageAt((inset - matrix.entry(1, 3)) / scale - _pageInset + .001);
-  }
+  int _singlePageAt(Matrix4 matrix) =>
+      _pageAt(-matrix.entry(1, 3) / matrix.approxScale + .001);
 
   int _visiblePageAt(Matrix4 matrix) {
     final height = containerBounds.maxHeight;
-    if (_singlePageScroll) return _singlePageAt(matrix, height);
+    if (_singlePageScroll) return _singlePageAt(matrix);
     final scale = matrix.approxScale;
     final scroll = -matrix.entry(1, 3);
     if (scroll <= 0) return 0;
     if (scroll >= _documentHeight * scale - height - .01) return _pageCount - 1;
-    return _pageAt((scroll + height / 2) / scale - _pageInset);
+    return _pageAt((scroll + height / 2) / scale);
   }
 
   ({double min, double max}) _singlePagePanLimits(
@@ -208,16 +197,14 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     double scale,
     double height,
   ) {
-    final inset = _singlePageInset(scale, height);
-    final top = (_pageOffsets[pageIndex] + _pageInset) * scale;
-    final bottom = (_pageOffsets[pageIndex + 1] + Editor.gapBetweenPages) * scale;
-    final upper = inset - top;
-    return (min: min(upper, height - inset - bottom), max: upper);
+    final top = _pageOffsets[pageIndex] * scale;
+    final bottom = (_pageOffsets[pageIndex + 1] - Editor.gapBetweenPages) * scale;
+    return (min: min(-top, height - bottom), max: -top);
   }
 
   Rect _panBounds(Matrix4 before, double scale, Size viewport) {
     final pageIndex = _singlePageScroll
-        ? _singlePageAt(before, viewport.height)
+        ? _singlePageAt(before)
         : _visiblePageAt(before);
     return _panBoundsForPage(pageIndex, scale, viewport);
   }
@@ -649,6 +636,25 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     if (scale != 1) _zoomBy(1 - scale);
   }
 
+  /// Toggles between actual size and the current page fitted to the viewport.
+  void toggleFitWidth() {
+    final index = visiblePageIndex;
+    if (index == null || zoomLockedValue != null) return;
+    final viewport = containerBounds.biggest;
+    final width = widget.pages[index].size.width;
+    final controller = widget._transformationController;
+    final before = controller.value;
+    final previousScale = before.approxScale;
+    final fittedScale = (viewport.width / width).clamp(1.0, CanvasGestureDetector.kMaxScale);
+    final scale = (previousScale - fittedScale).abs() < .01 ? 1.0 : fittedScale;
+    if ((previousScale - scale).abs() < .001) return;
+    final y = before.entry(1, 3) * scale / previousScale;
+    final x = viewport.width * (1 - scale) / 2;
+    final after = Matrix4.translationValues(x, y, 0)
+      ..scaleByDouble(scale, scale, scale, 1);
+    controller.value = _withinBounds(after, _panBoundsForPage(index, scale, viewport));
+  }
+
   void _listenerPointerEvent(PointerEvent event) {
     final isStylus =
         event.kind == PointerDeviceKind.stylus ||
@@ -814,7 +820,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
         return Positioned(
           left: 0,
           right: 0,
-          top: _scrubTrackTop + _pageProgress(matrix, index) * _scrubTrackHeight,
+          top: (_scrubTrackTop + _pageProgress(matrix, index) * _scrubTrackHeight)
+              .clamp(0.0, max(0.0, containerBounds.maxHeight - 28)),
           child: AnimatedAlign(
             duration: MediaQuery.disableAnimationsOf(context)
                 ? Duration.zero
@@ -849,8 +856,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
                     onVerticalDragCancel: _stopScrub,
                     child: Container(
                       constraints: const BoxConstraints(
-                        minWidth: 34,
-                        minHeight: 32,
+                        minWidth: 46,
+                        minHeight: 26,
                       ),
                       padding: const EdgeInsets.symmetric(horizontal: 9),
                       decoration: BoxDecoration(
@@ -995,7 +1002,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
                     containerWidth: bounds.maxWidth,
                     pageOffsets: offsets,
                     singlePageIndex: _singlePageScroll && _pageCount > 0
-                        ? _singlePageAt(matrix, bounds.maxHeight)
+                        ? _singlePageAt(matrix)
                         : null,
                   );
                   if (!pullEnabled) return pages;
@@ -1100,16 +1107,13 @@ class _PagesBuilder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final List<Widget> children = [
-      const SizedBox.square(dimension: Editor.gapBetweenPages),
-      const SizedBox.square(dimension: Editor.gapBetweenPages),
-    ];
+    final children = <Widget>[];
 
     var hiddenHeight = 0.0;
     for (int pageIndex = 0; pageIndex < pages.length; pageIndex++) {
       final page = pages[pageIndex];
-      final topOfPage = Editor.gapBetweenPages * 2 + pageOffsets[pageIndex];
-      final bottomOfPage = Editor.gapBetweenPages + pageOffsets[pageIndex + 1];
+      final topOfPage = pageOffsets[pageIndex];
+      final bottomOfPage = pageOffsets[pageIndex + 1] - Editor.gapBetweenPages;
       if (singlePageIndex != null && singlePageIndex != pageIndex) {
         page.isRendered = false;
         hiddenHeight += pageOffsets[pageIndex + 1] - pageOffsets[pageIndex];

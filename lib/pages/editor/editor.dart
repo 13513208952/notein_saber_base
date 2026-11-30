@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:collapsible/collapsible.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -27,17 +27,17 @@ import 'package:saber/components/editor/editor_document_panel.dart';
 import 'package:saber/components/editor/editor_page_overview.dart';
 import 'package:saber/components/editor/editor_panel_style.dart';
 import 'package:saber/components/editor/editor_pen_dock.dart';
+import 'package:saber/components/editor/editor_pen_palette.dart';
 import 'package:saber/components/home/reference_note_creation.dart';
 import 'package:saber/components/home/reference_note_storage.dart';
+import 'package:saber/components/home/reference_home_style.dart' show homePopupPosition;
 import 'package:saber/components/settings/reference_settings.dart';
 import 'package:saber/components/editor/read_only_banner.dart';
 import 'package:saber/components/theming/adaptive_alert_dialog.dart';
 import 'package:saber/components/theming/dynamic_material_app.dart';
-import 'package:saber/components/theming/saber_theme.dart';
 import 'package:saber/components/toolbar/color_bar.dart';
 import 'package:saber/components/toolbar/editor_bottom_sheet.dart';
 import 'package:saber/components/toolbar/editor_page_manager.dart';
-import 'package:saber/components/toolbar/toolbar.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/editor/editor_exporter.dart';
 import 'package:saber/data/editor/editor_history.dart';
@@ -52,9 +52,10 @@ import 'package:saber/data/tools/eraser.dart';
 import 'package:saber/data/tools/highlighter.dart';
 import 'package:saber/data/tools/pen.dart';
 import 'package:saber/data/tools/select.dart';
-import 'package:saber/data/tools/shape_pen.dart';
+import 'package:saber/i18n/extensions/canvas_background_pattern_localized.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/home/whiteboard.dart';
+import 'package:sbn/canvas_background_pattern.dart';
 import 'package:sbn/change.dart';
 import 'package:super_clipboard/super_clipboard.dart';
 
@@ -109,6 +110,7 @@ class EditorState extends State<Editor> {
   bool _reading = false;
   bool get _canEdit => !_reading && !coreInfo.readOnly;
   final _pageIndex = ValueNotifier(0);
+  final _moreAnchor = GlobalKey();
 
   void _jumpToPage(int index) {
     final viewport = _canvasGestureDetectorKey.currentState?.containerBounds;
@@ -173,15 +175,11 @@ class EditorState extends State<Editor> {
         }
         return Pen.currentPen;
       case .shapePen:
-        if (Pen.currentPen.toolId != stows.lastTool.value) {
-          Pen.currentPen = ShapePen();
-        }
-        return Pen.currentPen;
-      case .highlighter:
-        return Highlighter.currentHighlighter;
       case .pencil:
       case .laserPointer:
-        return Pen.fountainPen();
+        return Pen.currentPen = Pen.fountainPen();
+      case .highlighter:
+        return Highlighter.currentHighlighter;
       case .eraser:
         return Eraser();
       case .select:
@@ -301,6 +299,8 @@ class EditorState extends State<Editor> {
   void _setState() => setState(() {});
 
   Keybinding? _ctrlZ, _ctrlY, _ctrlShiftZ;
+  final _editorShortcuts = <Keybinding>[];
+
   void _assignKeybindings() {
     _ctrlZ = Keybinding([
       KeyCode.ctrl,
@@ -318,12 +318,32 @@ class EditorState extends State<Editor> {
     Keybinder.bind(_ctrlZ!, undo);
     Keybinder.bind(_ctrlY!, redo);
     Keybinder.bind(_ctrlShiftZ!, redo);
+    void bind(List<KeyCode> keys, VoidCallback action) {
+      final binding = Keybinding(keys, inclusive: true);
+      _editorShortcuts.add(binding);
+      Keybinder.bind(binding, action);
+    }
+    bind([KeyCode.ctrl, KeyCode.from(LogicalKeyboardKey.keyF)], _toggleFingerDrawing);
+    bind([KeyCode.ctrl, KeyCode.from(LogicalKeyboardKey.keyE)], () {
+      if (_canEdit) _setTool(currentTool is Eraser ? _lastNonEraserTool : Eraser());
+    });
+    bind([KeyCode.ctrl, KeyCode.from(LogicalKeyboardKey.keyC)], () {
+      if (_canEdit && currentTool is Pen) _showPenColors();
+    });
+    bind([KeyCode.ctrl, KeyCode.shift, KeyCode.from(LogicalKeyboardKey.keyS)], _showExport);
+    bind([KeyCode.from(LogicalKeyboardKey.f11)], _toggleFullscreen);
+    bind([KeyCode.ctrl, KeyCode.from(LogicalKeyboardKey.keyV)], () {
+      if (_canEdit && currentTool != Tool.textEditing) paste();
+    });
   }
 
   void _removeKeybindings() {
     if (_ctrlZ != null) Keybinder.remove(_ctrlZ!);
     if (_ctrlY != null) Keybinder.remove(_ctrlY!);
     if (_ctrlShiftZ != null) Keybinder.remove(_ctrlShiftZ!);
+    for (final binding in _editorShortcuts) {
+      Keybinder.remove(binding);
+    }
   }
 
   /// Creates pages until the given page index exists,
@@ -811,9 +831,7 @@ class EditorState extends State<Editor> {
         if (newStroke == null) return;
         if (newStroke.isEmpty) return;
 
-        if (stows.autoStraightenLines.value &&
-            currentTool is! ShapePen &&
-            newStroke.isStraightLine()) {
+        if (stows.autoStraightenLines.value && newStroke.isStraightLine()) {
           newStroke.convertToLine();
         }
 
@@ -1515,7 +1533,8 @@ class EditorState extends State<Editor> {
 
   @override
   Widget build(BuildContext context) {
-    final platform = Theme.of(context).platform;
+    final fullscreen = DynamicMaterialApp.isFullscreen;
+    final showChrome = !fullscreen || stows.editorToolbarShowInFullscreen.value;
     final overview = _overviewOpen && coreInfo.filePath.isNotEmpty;
     final isPdf = coreInfo.pages.any((page) => page.backgroundImage is PdfEditorImage);
 
@@ -1548,7 +1567,6 @@ class EditorState extends State<Editor> {
           textEditing: false,
           coreInfo: EditorCoreInfo.placeholder,
           currentStroke: null,
-          currentStrokeDetectedShape: null,
           currentSelection: null,
           placeholder: true,
           setAsBackground: null,
@@ -1566,29 +1584,10 @@ class EditorState extends State<Editor> {
           : null,
     );
 
-    final Widget toolbar = Collapsible(
-      axis: .vertical,
-      collapsed:
-          DynamicMaterialApp.isFullscreen &&
-          !stows.editorToolbarShowInFullscreen.value,
-      maintainState: true,
-      child: SafeArea(
-        bottom: stows.editorToolbarAlignment.value != .up,
-        child: Toolbar(
-          readOnly: coreInfo.readOnly,
-          setTool: (tool) {
-
-            currentTool = tool;
-
-            if (tool is Highlighter) {
-              Highlighter.currentHighlighter = tool;
-            } else if (tool is Pen) {
-              Pen.currentPen = tool;
-            }
-
-            if (mounted) setState(() {});
-          },
-          currentTool: currentTool,
+    final palette = EditorPenPalette(
+          setTool: _setTool,
+          tool: currentTool,
+          showColors: _showPenColors,
           duplicateSelection: () {
             final select = currentTool as Select;
             if (!select.doneSelecting) return;
@@ -1607,7 +1606,7 @@ class EditorState extends State<Editor> {
               final duplicatedImages = images.map((image) {
                 return image.copy()
                   ..id = coreInfo.nextImageId++
-                  ..dstRect.shift(duplicationFeedbackOffset);
+                  ..dstRect = image.dstRect.shift(duplicationFeedbackOffset);
               }).toList();
 
               page.strokes.addAll(duplicatedStrokes);
@@ -1654,83 +1653,35 @@ class EditorState extends State<Editor> {
               autosaveAfterDelay();
             });
           },
-          setColor: (color) {
-            setState(() {
-              updateColorBar(color);
-
-              if (currentTool is Highlighter) {
-                (currentTool as Highlighter).color = color.withAlpha(
-                  Highlighter.alpha,
-                );
-                stows.lastHighlighterColor.value = (currentTool as Highlighter).color.toARGB32();
-              } else if (currentTool is Pen) {
-                (currentTool as Pen).color = color;
-                switch (currentTool.toolId) {
-                  case .fountainPen:
-                    stows.lastFountainPenColor.value = color.toARGB32();
-                  case .ballpointPen:
-                    stows.lastBallpointPenColor.value = color.toARGB32();
-                  case .shapePen:
-                    stows.lastShapePenColor.value = color.toARGB32();
-                  default:
-                    break;
-                }
-              } else if (currentTool is Select) {
-                // Changes color of selected strokes
-                final select = currentTool as Select;
-                if (select.doneSelecting) {
-                  final strokes = select.selectResult.strokes;
-                  if (strokes.isEmpty) return;
-
-                  final colorChanges = <Stroke, Change<Color>>{};
-                  for (final stroke in strokes) {
-                    colorChanges[stroke] = Change(
-                      previous: stroke.color,
-                      current: color,
-                    );
-                    stroke.color = color;
-                  }
-
-                  history.recordChange(
-                    HistoricColorChange(
-                      pageIndex: strokes.first.pageIndex,
-                      colorChanges: colorChanges,
-                    ),
-                  );
-                  autosaveAfterDelay();
-                }
-              }
-            });
-          },
+          setColor: _setInkColor,
           quillFocus: quillFocus,
-          textEditing: currentTool == Tool.textEditing,
-          toggleFingerDrawing: () {
-            stows.editorFingerDrawing.value = !stows.editorFingerDrawing.value;
-            lastSeenPointerCount = 0;
-          },
-          paste: paste,
-          exportAsSba: exportAsSba,
-          exportAsPdf: exportAsPdf,
-          exportAsPng: exportAsPng,
-        ),
-      ),
     );
 
+    final controls = showChrome ? _buildCommands(context, overview) : null;
     final body = LayoutBuilder(builder: (context, constraints) {
+      final panelSpace = overview && constraints.maxWidth > 720
+          ? editorPanelWidth(constraints.maxWidth)
+          : 0.0;
       return Stack(children: [
         Positioned.fill(child: AnimatedPadding(
           duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : editorPageOverviewDuration,
           curve: editorPanelMotionCurve,
-          padding: EdgeInsets.only(right: overview ? editorPanelWidth(constraints.maxWidth) : 0),
+          padding: EdgeInsets.only(right: panelSpace),
           child: Stack(children: [
             Positioned.fill(child: ColoredBox(color: const Color(0xff171717), child: canvas)),
-            if (_pensOpen && _canEdit)
-              Positioned.fill(child: EditorPenDock(
-                initialDock: stows.editorToolbarAlignment.value,
-                onDockChanged: (edge) => stows.editorToolbarAlignment.value = edge,
-                compactChild: const Icon(Icons.edit, color: Colors.white),
-                child: toolbar,
+            if (showChrome && _pensOpen && _canEdit)
+              Positioned.fill(child: SafeArea(
+                top: false,
+                child: EditorPenDock(
+                  initialDock: stows.editorToolbarAlignment.value,
+                  onDockChanged: (edge) => stows.editorToolbarAlignment.value = edge,
+                  compactChild: EditorPenPreview(
+                    tool: currentTool == Tool.textEditing ? Pen.currentPen.toolId : currentTool.toolId,
+                  ),
+                  child: palette,
+                ),
               )),
+            if (controls != null) Positioned(top: 0, left: 0, right: 0, child: controls),
             Align(alignment: Alignment.bottomLeft, child: readonlyBanner),
           ]),
         )),
@@ -1785,124 +1736,388 @@ class EditorState extends State<Editor> {
         );
       },
       child: Scaffold(
-        appBar: DynamicMaterialApp.isFullscreen
-            ? null
-            : AppBar(
-                toolbarHeight: kToolbarHeight,
-                title: widget.customTitle != null
-                    ? Text(widget.customTitle!)
-                    : Form(
-                        key: _filenameFormKey,
-                        autovalidateMode: AutovalidateMode.onUserInteraction,
-                        child: TextFormField(
-                          decoration: const InputDecoration(
-                            border: InputBorder.none,
-                          ),
-                          controller: filenameTextEditingController,
-                          onChanged: renameFile,
-                          autofocus: needsNaming,
-                          validator: _validateFilenameTextField,
-                        ),
-                      ),
-                leading: SaveIndicator(
-                  savingState: savingState,
-                  triggerSave: saveToFile,
-                ),
-                centerTitle: true,
-                backgroundColor: const Color(0xff202020),
-                foregroundColor: Colors.white,
-                actions: [
-                  SizedBox(
-                    width: MediaQuery.sizeOf(context).width * .72,
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      reverse: true,
-                      child: Row(textDirection: TextDirection.rtl, children: [
-                      PopupMenuButton<String>(
-                        tooltip: '更多编辑选项',
-                        icon: const Icon(Icons.more_horiz),
-                        onSelected: (action) async {
-                          switch (action) {
-                            case 'toolbar':
-                              await showReferenceToolbarSettings(context);
-                              if (mounted) setState(() {});
-                            case 'add':
-                              _appendPage(currentPageIndex);
-                            case 'paper':
-                              _showPaper();
-                            case 'reading':
-                              if (currentTool == Tool.textEditing) _toggleText();
-                              setState(() => _reading = true);
-                            case 'writing':
-                              setState(() => _reading = false);
-                            case 'pdf':
-                              await exportAsPdf(context);
-                            case 'pages':
-                              showDialog<void>(context: context, builder: (context) => AdaptiveAlertDialog(
-                                title: Text(t.editor.pages), content: pageManager(context), actions: const [],
-                              ));
-                          }
-                        },
-                        itemBuilder: (_) => [
-                          const PopupMenuItem(value: 'toolbar', child: Text('工具栏设置   ›')),
-                          const PopupMenuDivider(),
-                          PopupMenuItem(value: 'add', enabled: _canEdit, child: const Text('插入页面')),
-                          const PopupMenuItem(value: 'pages', child: Text('管理页面')),
-                          PopupMenuItem(value: 'paper', enabled: _canEdit, child: const Text('修改模板')),
-                          const PopupMenuDivider(),
-                          CheckedPopupMenuItem(value: 'writing', enabled: !coreInfo.readOnly, checked: !_reading, child: const Text('书写模式')),
-                          CheckedPopupMenuItem(value: 'reading', checked: _reading, child: const Text('阅读模式')),
-                          const PopupMenuDivider(),
-                          const PopupMenuItem(value: 'pdf', child: Text('导出 PDF')),
-                        ],
-                      ),
-                      _editorAction(Icons.settings_outlined, '设置', () async {
-                        await showReferenceSettings(context);
-                        if (mounted) setState(() {});
-                      }),
-                      for (final action in referenceToolbarActionOrder.reversed)
-                        if (!referenceHiddenToolbarActions.contains(action))
-                          switch (action) {
-                            'documents' => _editorAction(Icons.view_sidebar_outlined, '文档列表', () => setState(() => _documentsOpen = !_documentsOpen)),
-                            'grid' => _editorAction(Icons.grid_view, '平铺缩略图', _showPageManager),
-                            'hand' => _editorAction(Icons.pan_tool_outlined, '移动画布', () => setState(() => stows.editorFingerDrawing.value = !stows.editorFingerDrawing.value)),
-                            'undo' => _editorAction(Icons.undo, t.editor.toolbar.undo, history.canUndo ? undo : null),
-                            'redo' => _editorAction(Icons.redo, t.editor.toolbar.redo, history.canRedo ? redo : null),
-                            'pens' => _editorAction(Icons.edit, '笔盒', () => setState(() => _pensOpen = !_pensOpen)),
-                            'text' => _editorAction(Icons.text_fields, t.editor.toolbar.text, _canEdit ? _toggleText : null),
-                            'image' => _editorAction(Icons.photo_outlined, t.editor.toolbar.photo, _canEdit ? _pickPhotos : null),
-                            'fullscreen' => _editorAction(Icons.fullscreen, t.editor.toolbar.fullscreen, () => DynamicMaterialApp.setFullscreen(true, updateSystem: true)),
-                            'addPage' => _editorAction(Icons.note_add_outlined, t.editor.menu.insertPage, _canEdit ? () => _appendPage(currentPageIndex) : null),
-                            'paper' => _editorAction(Icons.texture, '纸张', _canEdit ? _showPaper : null),
-                            'overview' => _editorAction(Icons.view_sidebar_outlined, '页面概览', () => setState(() {
-                              _pageIndex.value = currentPageIndex;
-                              _overviewOpen = !_overviewOpen;
-                            })),
-                            _ => const SizedBox.shrink(),
-                          },
-                    ]),
-                    ),
-                  ),
-                ],
-              ),
+        backgroundColor: const Color(0xff171717),
         body: body,
-        floatingActionButton:
-            (DynamicMaterialApp.isFullscreen &&
-                !stows.editorToolbarShowInFullscreen.value)
-            ? FloatingActionButton(
-                shape: platform.isCupertino ? const CircleBorder() : null,
-                onPressed: () {
-                  DynamicMaterialApp.setFullscreen(false, updateSystem: true);
-                },
-                child: const Icon(Icons.fullscreen_exit),
-              )
-            : null,
+        floatingActionButton: showChrome ? null : _editorAction(
+          Icons.fullscreen_exit, t.editor.toolbar.fullscreen, _toggleFullscreen,
+        ),
       ),
     );
   }
 
-  Widget _editorAction(IconData icon, String label, VoidCallback? action) =>
-      IconButton(icon: Icon(icon, size: 20), tooltip: label, onPressed: action);
+  void _setTool(Tool tool) => setState(() {
+    if (currentTool case final Select selection when tool != selection) selection.unselect();
+    if (currentTool == Tool.textEditing && tool != Tool.textEditing) {
+      quillFocus.value?.focusNode.unfocus();
+    }
+    currentTool = tool;
+    if (tool is Pen && tool is! Highlighter) Pen.currentPen = tool;
+  });
+
+  void _setInkColor(Color color) => setState(() {
+    updateColorBar(color);
+    switch (currentTool) {
+      case final Highlighter highlighter:
+        highlighter.color = color.withAlpha(Highlighter.alpha);
+        stows.lastHighlighterColor.value = highlighter.color.toARGB32();
+      case final Pen pen:
+        pen.color = color;
+        if (pen.toolId == .fountainPen) {
+          stows.lastFountainPenColor.value = color.toARGB32();
+        } else {
+          stows.lastBallpointPenColor.value = color.toARGB32();
+        }
+      case final Select selection when selection.doneSelecting:
+        final strokes = selection.selectResult.strokes;
+        if (strokes.isEmpty) return;
+        final changes = <Stroke, Change<Color>>{};
+        for (final stroke in strokes) {
+          changes[stroke] = Change(previous: stroke.color, current: color);
+          stroke.color = color;
+        }
+        history.recordChange(HistoricColorChange(
+          pageIndex: strokes.first.pageIndex, colorChanges: changes,
+        ));
+        autosaveAfterDelay();
+    }
+  });
+
+  void _toggleFullscreen() => DynamicMaterialApp.setFullscreen(
+    !DynamicMaterialApp.isFullscreen, updateSystem: true,
+  );
+
+  void _toggleFingerDrawing() => _setFingerDrawing(!stows.editorFingerDrawing.value);
+
+  void _setFingerDrawing(bool enabled) {
+    stows.editorFingerDrawing.value = enabled;
+    lastSeenPointerCount = 0;
+  }
+
+  Widget _inputModeButton() => ValueListenableBuilder(
+    valueListenable: stows.editorFingerDrawing,
+    builder: (context, fingerDrawing, _) => Theme(
+      data: Theme.of(context).copyWith(
+        colorScheme: const ColorScheme.dark(surface: Color(0xff202020)),
+      ),
+      child: SizedBox.square(
+        dimension: 40,
+        child: PopupMenuButton<bool>(
+          tooltip: context.panelText('Writing input', '书写输入方式'),
+          position: PopupMenuPosition.under,
+          color: const Color(0xff202020),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+          constraints: const BoxConstraints(minWidth: 220, maxWidth: 260),
+          padding: EdgeInsets.zero,
+          icon: _commandIcon(
+            fingerDrawing ? Icons.pan_tool_outlined : Icons.draw_outlined,
+            enabled: true,
+          ),
+          onSelected: _setFingerDrawing,
+          itemBuilder: (context) => [
+            for (final (touch, icon, label) in [
+              (false, Icons.draw_outlined, context.panelText('Stylus', '手写笔')),
+              (true, Icons.pan_tool_outlined, context.panelText('Finger / capacitive stylus', '手指/电容笔')),
+            ])
+              PopupMenuItem(
+                value: touch,
+                child: Row(children: [
+                  Icon(icon, size: 18),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(label)),
+                  if (fingerDrawing == touch) const Icon(Icons.check, size: 18),
+                ]),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildCommands(BuildContext context, bool overview) {
+    final hidden = referenceHiddenToolbarActions;
+    final order = referenceToolbarActionOrder.where((action) => !hidden.contains(action));
+    const navigation = {'documents', 'grid', 'hand', 'undo', 'redo'};
+    final actions = <String, Widget>{
+      for (final action in order)
+        action: switch (action) {
+          'documents' => _editorAction(Icons.view_sidebar_outlined,
+            context.panelText('Documents', '文档列表'), () => setState(() => _documentsOpen = !_documentsOpen)),
+          'grid' => _editorAction(Icons.grid_view, context.panelText('Page tiles', '平铺缩略图'), _showPageManager),
+          'hand' => _inputModeButton(),
+          'undo' => _editorAction(Icons.undo, t.editor.toolbar.undo, history.canUndo ? undo : null),
+          'redo' => _editorAction(Icons.redo, t.editor.toolbar.redo, history.canRedo ? redo : null),
+          'pens' => _editorAction(Icons.draw_outlined, context.panelText('Pen dock', '笔盒'),
+            _canEdit ? () => setState(() => _pensOpen = !_pensOpen) : null),
+          'text' => _editorAction(Icons.text_fields, t.editor.toolbar.text, _canEdit ? _toggleText : null,
+            selected: currentTool == Tool.textEditing),
+          'image' => _editorAction(Icons.add_photo_alternate_outlined, t.editor.toolbar.photo, _canEdit ? _pickPhotos : null),
+          'comment' => _editorAction(Icons.chat_bubble_outline,
+            context.panelText('Page note', '页面备注'), _canEdit ? _addPageComment : null),
+          'fullscreen' => _editorAction(Icons.open_in_full, context.panelText('Fit page width', '适应页面宽度'),
+            () => _canvasGestureDetectorKey.currentState?.toggleFitWidth()),
+          'addPage' => _editorAction(Icons.note_add_outlined, t.editor.menu.insertPage,
+            _canEdit ? () => _appendPage(currentPageIndex) : null),
+          'paper' => Builder(builder: (anchor) => _editorAction(Icons.texture,
+            context.panelText('Paper', '纸张'), _canEdit ? () => _showPaper(anchor) : null)),
+          'overview' => _editorAction(Icons.view_sidebar_outlined, context.panelText('Page overview', '页面概览'),
+            coreInfo.filePath.isEmpty ? null : () => setState(() {
+              _pageIndex.value = currentPageIndex;
+              _overviewOpen = !overview;
+            }), selected: overview),
+          _ => const SizedBox.shrink(),
+        },
+    };
+    final settings = _editorAction(Icons.settings_outlined, t.home.tabs.settings, _openEditorSettings);
+    final more = Theme(
+      key: _moreAnchor,
+      data: Theme.of(context).copyWith(colorScheme: const ColorScheme.dark(surface: Color(0xff262626))),
+      child: PopupMenuButton<String>(
+        tooltip: context.panelText('More editor options', '更多编辑选项'),
+        constraints: const BoxConstraints(minWidth: 156, maxWidth: 240),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        padding: EdgeInsets.zero,
+        icon: _commandIcon(Icons.more_horiz, enabled: true),
+        onSelected: (action) {
+          switch (action) {
+            case 'settings':
+              _openEditorSettings();
+            case 'toolbar':
+              _openToolbarSettings();
+            case 'rename':
+              _showRename();
+            case 'add':
+              _appendPage(currentPageIndex);
+            case 'paper':
+              if (_moreAnchor.currentContext case final anchor?) _showPaper(anchor);
+            case 'fullscreen':
+              _toggleFullscreen();
+            case 'reading':
+              if (currentTool == Tool.textEditing) _toggleText();
+              setState(() => _reading = true);
+            case 'writing':
+              setState(() => _reading = false);
+            case 'export':
+              _showExport();
+            case 'paste':
+              paste();
+            case 'pages':
+              _showPageManager();
+          }
+        },
+        itemBuilder: (_) => [
+          PopupMenuItem(value: 'settings', child: Text(t.home.tabs.settings)),
+          PopupMenuItem(value: 'toolbar', child: Text(context.panelText('Customize toolbar', '工具栏设置'))),
+          if (widget.customTitle == null)
+            PopupMenuItem(value: 'rename', enabled: _canEdit && coreInfo.filePath.isNotEmpty,
+              child: Text(context.panelText('Rename', '重命名'))),
+          const PopupMenuDivider(),
+          PopupMenuItem(value: 'add', enabled: _canEdit, child: Text(t.editor.menu.insertPage)),
+          PopupMenuItem(value: 'pages', child: Text(t.editor.pages)),
+          PopupMenuItem(value: 'paper', enabled: _canEdit, child: Text(context.panelText('Paper template', '修改模板'))),
+          PopupMenuItem(value: 'fullscreen', child: Text(t.editor.toolbar.fullscreen)),
+          PopupMenuItem(value: 'paste', enabled: _canEdit, child: Text(MaterialLocalizations.of(context).pasteButtonLabel)),
+          const PopupMenuDivider(),
+          CheckedPopupMenuItem(value: 'writing', enabled: !coreInfo.readOnly, checked: !_reading,
+            child: Text(context.panelText('Writing mode', '书写模式'))),
+          CheckedPopupMenuItem(value: 'reading', checked: _reading, child: Text(context.panelText('Reading mode', '阅读模式'))),
+          PopupMenuItem(value: 'export', child: Text(t.editor.toolbar.export)),
+        ],
+      ),
+    );
+    final media = MediaQuery.of(context);
+    final top = math.max(6.0, media.size.height * .035 - media.padding.top);
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: EdgeInsetsDirectional.fromSTEB(8, top, 8, 0),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          SizedBox(
+            height: 42,
+            child: LayoutBuilder(builder: (context, bounds) {
+              final compact = bounds.maxWidth < 630;
+              final commands = DecoratedBox(
+                decoration: BoxDecoration(
+                  color: const Color(0x3d555555),
+                  border: Border.all(color: const Color(0x605a5a5a), width: .5),
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  for (final entry in actions.entries)
+                    if (!navigation.contains(entry.key) && entry.key != 'overview') entry.value,
+                  settings,
+                ]),
+              );
+              return Row(children: [
+                SizedBox.square(
+                  dimension: 40,
+                  child: Padding(
+                    padding: const EdgeInsets.all(7),
+                    child: IconButtonTheme(
+                      data: IconButtonThemeData(style: _commandStyle),
+                      child: SaveIndicator(savingState: savingState, triggerSave: saveToFile),
+                    ),
+                  ),
+                ),
+                for (final entry in actions.entries)
+                  if (navigation.contains(entry.key) &&
+                      (!compact || entry.key != 'grid')) entry.value,
+                Expanded(child: LayoutBuilder(builder: (context, viewport) {
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minWidth: viewport.maxWidth),
+                      child: Align(alignment: AlignmentDirectional.centerEnd, child: commands),
+                    ),
+                  );
+                })),
+                SizedBox.square(dimension: 40, child: more),
+                if (actions['overview'] case final button?) button,
+              ]);
+            }),
+          ),
+          if (needsNaming && widget.customTitle == null && coreInfo.filePath.isNotEmpty)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 340),
+              child: Material(
+                color: const Color(0xff292929),
+                borderRadius: BorderRadius.circular(8),
+                child: _renameField(autoSave: true),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+
+  static final _commandStyle = IconButton.styleFrom(
+    backgroundColor: const Color(0xff292929),
+    foregroundColor: Colors.white,
+    iconSize: 16,
+    shape: const CircleBorder(),
+    padding: EdgeInsets.zero,
+    minimumSize: const Size.square(28),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  );
+
+  Widget _editorAction(IconData icon, String label, VoidCallback? action, {bool selected = false}) =>
+      SizedBox.square(
+        dimension: 40,
+        child: IconButton(
+          padding: EdgeInsets.zero,
+          tooltip: label,
+          onPressed: action,
+          isSelected: selected,
+          icon: _commandIcon(icon, enabled: action != null, selected: selected),
+        ),
+      );
+
+  Widget _commandIcon(IconData icon, {required bool enabled, bool selected = false}) =>
+      DecoratedBox(
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xff24557a) : const Color(0xff292929),
+          shape: BoxShape.circle,
+          boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 2, offset: Offset(0, 1))],
+        ),
+        child: SizedBox.square(
+          dimension: 26,
+          child: Icon(icon, size: 16, color: enabled ? Colors.white : Colors.white38),
+        ),
+      );
+
+  Future<void> _openEditorSettings() async {
+    await showReferenceSettings(context);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openToolbarSettings() async {
+    await showReferenceToolbarSettings(context);
+    if (mounted) setState(() {});
+  }
+
+  Widget _renameField({required bool autoSave}) => Form(
+    key: _filenameFormKey,
+    autovalidateMode: AutovalidateMode.onUserInteraction,
+    child: TextFormField(
+      decoration: const InputDecoration(
+        border: InputBorder.none, contentPadding: EdgeInsets.symmetric(horizontal: 12),
+      ),
+      controller: filenameTextEditingController,
+      onChanged: autoSave ? renameFile : null,
+      autofocus: true,
+      validator: _validateFilenameTextField,
+    ),
+  );
+
+  Future<void> _showRename() async {
+    if (needsNaming) return;
+    final saved = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+      title: Text(context.panelText('Rename', '重命名')),
+      content: _renameField(autoSave: false),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialog).pop(false),
+          child: Text(MaterialLocalizations.of(dialog).cancelButtonLabel),
+        ),
+        TextButton(
+          onPressed: () {
+            if (_filenameFormKey.currentState?.validate() ?? false) {
+              Navigator.of(dialog).pop(true);
+            }
+          },
+          child: Text(MaterialLocalizations.of(dialog).saveButtonLabel),
+        ),
+      ],
+    ));
+    if (!mounted) return;
+    if (saved == true) {
+      _renameTimer?.cancel();
+      await _renameFileNow();
+      if (mounted) setState(() {});
+    } else {
+      filenameTextEditingController.text = coreInfo.fileName;
+    }
+  }
+
+  Future<void> _showPenColors() async {
+    final tool = currentTool;
+    final ink = switch (tool) {
+      final Pen pen => pen.color,
+      final Select select => select.getDominantStrokeColor(),
+      _ => null,
+    };
+    if (ink == null) return;
+    await showDialog<void>(context: context, builder: (dialog) => SimpleDialog(
+      title: Text(t.editor.toolbar.toggleColors),
+      children: [ColorBar(
+        axis: Axis.horizontal,
+        currentColor: ink,
+        invert: stows.editorAutoInvert.value && Theme.brightnessOf(context) == .dark,
+        setColor: (color) {
+          _setInkColor(color);
+          Navigator.of(dialog).pop();
+        },
+      )],
+    ));
+  }
+
+  Future<void> _showExport() async {
+    final export = await showDialog<Future Function(BuildContext)>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: Text(t.editor.toolbar.export),
+        children: [
+          for (final (name, export) in [
+            ('PDF', exportAsPdf), ('PNG', exportAsPng), ('SBA', exportAsSba),
+          ])
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(dialog).pop(export),
+              child: Text(name),
+            ),
+        ],
+      ),
+    );
+    if (mounted && export != null) await export(context);
+  }
 
   void _showPageManager() {
     _pageIndex.value = currentPageIndex;
@@ -1920,10 +2135,75 @@ class EditorState extends State<Editor> {
     if (mounted && path != null) await _openEditor(path);
   }
 
-  void _showPaper() {
+  Future<void> _showPaper(BuildContext anchor) async {
+    const advanced = 'advanced';
+    final result = await showMenu<Object>(
+      context: anchor,
+      position: homePopupPosition(anchor),
+      color: const Color(0xff252525),
+      constraints: const BoxConstraints(minWidth: 180, maxWidth: 240),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+      items: [
+        for (final pattern in const [
+          CanvasBackgroundPattern.none,
+          CanvasBackgroundPattern.lined,
+          CanvasBackgroundPattern.grid,
+          CanvasBackgroundPattern.dots,
+        ])
+          CheckedPopupMenuItem(
+            value: pattern,
+            checked: pattern == coreInfo.backgroundPattern,
+            child: Text(pattern.localizedName, style: const TextStyle(color: Colors.white)),
+          ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: advanced,
+          child: Text(context.panelText('More paper options', '更多纸张选项'),
+            style: const TextStyle(color: Colors.white)),
+        ),
+      ],
+    );
+    if (!mounted || !_canEdit) return;
+    if (result case final CanvasBackgroundPattern pattern) {
+      _setPaperPattern(pattern);
+    } else if (result == advanced) {
+      _showPaperOptions();
+    }
+  }
+
+  void _setPaperPattern(CanvasBackgroundPattern pattern) {
+    if (!_canEdit || pattern == coreInfo.backgroundPattern) return;
+    setState(() {
+      final previous = coreInfo.backgroundPattern;
+      coreInfo.backgroundPattern = pattern;
+      stows.lastBackgroundPattern.value = pattern;
+      history.recordChange(HistoricBackgroundPatternChange(
+        pageIndex: currentPageIndex,
+        change: Change(previous: previous, current: pattern),
+      ));
+      autosaveAfterDelay();
+    });
+  }
+
+  void _showPaperOptions() {
     showModalBottomSheet<void>(context: context, builder: bottomSheet,
       isScrollControlled: true, showDragHandle: true,
       constraints: const BoxConstraints(maxWidth: 500));
+  }
+
+  Future<void> _addPageComment() async {
+    final index = currentPageIndex;
+    if (index >= coreInfo.pages.length) return;
+    final changed = await editEditorPageComment(
+      context,
+      page: coreInfo.pages[index],
+      pageIndex: index,
+      onChanged: (change) {
+        history.recordChange(HistoricMetadataChange(change: change));
+        autosaveAfterDelay();
+      },
+    );
+    if (mounted && changed) setState(() {});
   }
 
   void _toggleText() => setState(() {
@@ -1931,6 +2211,8 @@ class EditorState extends State<Editor> {
       currentTool = Pen.currentPen;
       quillFocus.value?.focusNode.unfocus();
     } else {
+      if (currentTool case final Select selection) selection.unselect();
+      _pensOpen = true;
       currentTool = Tool.textEditing;
       quillFocus.value = coreInfo.pages[currentPageIndex].quill
         ..focusNode.requestFocus();
@@ -1953,19 +2235,7 @@ class EditorState extends State<Editor> {
       invert: invert,
       coreInfo: coreInfo,
       currentPageIndex: currentPageIndex,
-      setBackgroundPattern: (pattern) => setState(() {
-        if (coreInfo.readOnly) return;
-        final previous = coreInfo.backgroundPattern;
-        coreInfo.backgroundPattern = pattern;
-        stows.lastBackgroundPattern.value = pattern;
-        history.recordChange(
-          HistoricBackgroundPatternChange(
-            pageIndex: currentPageIndex,
-            change: Change(previous: previous, current: pattern),
-          ),
-        );
-        autosaveAfterDelay();
-      }),
+      setBackgroundPattern: _setPaperPattern,
       setLineHeight: (lineHeight) => setState(() {
         if (coreInfo.readOnly) return;
         coreInfo.lineHeight = lineHeight;
@@ -2035,11 +2305,8 @@ class EditorState extends State<Editor> {
       pageIndex: pageIndex,
       textEditing: currentTool == Tool.textEditing,
       coreInfo: coreInfo,
+      showPageIndicator: false,
       currentStroke: currentStroke,
-      currentStrokeDetectedShape:
-          currentTool is ShapePen && currentStroke != null
-          ? ShapePen.detectedShape
-          : null,
       currentSelection: () {
         if (currentTool case final Eraser eraser) {
           final outline = eraser.outline;
@@ -2286,6 +2553,9 @@ class EditorState extends State<Editor> {
     unawaited(_cleanUpAsync());
 
     DynamicMaterialApp.removeFullscreenListener(_setState);
+    if (DynamicMaterialApp.isFullscreen) {
+      DynamicMaterialApp.setFullscreen(false, updateSystem: true);
+    }
 
     _delayedSaveTimer?.cancel();
     _watchServerTimer?.cancel();
@@ -2297,7 +2567,6 @@ class EditorState extends State<Editor> {
     stows.lastFountainPenOptions.notifyListeners();
     stows.lastBallpointPenOptions.notifyListeners();
     stows.lastHighlighterOptions.notifyListeners();
-    stows.lastShapePenOptions.notifyListeners();
 
     super.dispose();
   }

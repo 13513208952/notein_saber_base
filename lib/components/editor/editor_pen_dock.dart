@@ -29,9 +29,9 @@ class EditorPenDock extends StatefulWidget {
 
 class _EditorPenDockState extends State<EditorPenDock>
     with SingleTickerProviderStateMixin {
-  static const _handleLength = 110.0;
-  static const _handleThickness = 30.0;
-  static const _compactSize = 68.0;
+  static const _handleLength = 80.0;
+  static const _handleThickness = 18.0;
+  static const _compactSize = 59.0;
 
   final _stageKey = GlobalKey();
   final _paletteKey = GlobalKey();
@@ -221,7 +221,7 @@ class _EditorPenDockState extends State<EditorPenDock>
                   return SizedBox.square(
                     dimension: _compactSize,
                     child: Material(
-                      color: scheme.surfaceContainerHighest,
+                      color: const Color(0xff464646),
                       elevation: _dragCenter == null ? 4 : 8,
                       shape: RoundedRectangleBorder(
                         borderRadius: const BorderRadius.all(Radius.circular(12)),
@@ -239,12 +239,12 @@ class _EditorPenDockState extends State<EditorPenDock>
                     alignment: gripAlignment,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: focused ? scheme.primary : scheme.onSurfaceVariant.withValues(alpha: .36),
+                        color: focused ? const Color(0xff4ea5ef) : const Color(0x603b3b3b),
                         borderRadius: tabRadius,
                       ),
                       child: SizedBox(
-                        width: _isSide ? 14 : _handleLength,
-                        height: _isSide ? _handleLength : 14,
+                        width: _isSide ? 10 : _handleLength,
+                        height: _isSide ? _handleLength : 10,
                       ),
                     ),
                   ),

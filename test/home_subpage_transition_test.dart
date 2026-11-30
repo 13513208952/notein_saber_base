@@ -60,7 +60,13 @@ void main() {
         await tester.pumpAndSettle();
         final sheet = find.byType(Dialog);
         expect(sheet, findsOneWidget);
-        expect(find.text('Flip page number position'), findsOneWidget);
+        final flip = find.text('Flip page number position');
+        expect(flip, findsOneWidget);
+        final previousFlip = stows.editorFlipPageNumber.value;
+        addTearDown(() => stows.editorFlipPageNumber.value = previousFlip);
+        await tester.tap(flip);
+        await tester.pumpAndSettle();
+        expect(stows.editorFlipPageNumber.value, !previousFlip);
 
         final advanced = find.text('Advanced settings');
         await tester.scrollUntilVisible(

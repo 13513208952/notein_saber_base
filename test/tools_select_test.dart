@@ -52,7 +52,7 @@ void main() {
           page: page,
           toolId: .fountainPen,
         )..addPoint(const Offset(5, 5)),
-        // index > 0 is outside
+        // The center is on the boundary, but the rendered ink overlaps.
         Stroke(
           color: Stroke.defaultColor,
           pressureEnabled: Stroke.defaultPressureEnabled,
@@ -73,16 +73,7 @@ void main() {
 
       select.onDragEnd(strokes, const []);
 
-      expect(
-        select.selectResult.strokes,
-        hasLength(1),
-        reason: 'Only one stroke should be selected',
-      );
-      expect(
-        select.selectResult.strokes.first,
-        strokes[0],
-        reason: 'The first stroke should be selected',
-      );
+      expect(select.selectResult.strokes, strokes.take(2));
       expect(
         select.selectResult.images,
         isEmpty,
@@ -106,12 +97,10 @@ void main() {
       );
 
       final List<EditorImage> images = [
-        // index 0 is inside (100% in the selection)
         TestImage(dstRect: const .fromLTWH(0, 0, 10, 10)),
-        // index 1 is inside (> 70% in the selection)
-        TestImage(dstRect: const .fromLTWH(0, 0, 10 / 0.75, 10 / 0.75)),
-        // index 2 is outside (< 70% in the selection)
-        TestImage(dstRect: const .fromLTWH(0, 0, 10 / 0.6, 10 / 0.6)),
+        // Only a small corner overlaps.
+        TestImage(dstRect: const .fromLTWH(9.5, 9.5, 12, 12)),
+        TestImage(dstRect: const .fromLTWH(12, 12, 10, 10)),
       ];
 
       select.onDragEnd(const [], images);

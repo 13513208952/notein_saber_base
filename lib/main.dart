@@ -38,8 +38,7 @@ Future<void> main(List<String> args) async {
   /// To set the flavor config e.g. for the Play Store, use:
   /// flutter build \
   ///   --dart-define=FLAVOR="Google Play" \
-  ///   --dart-define=APP_STORE="Google Play" \
-  ///   --dart-define=UPDATE_CHECK="false"
+  ///   --dart-define=APP_STORE="Google Play"
   FlavorConfig.setupFromEnvironment();
 
   await initSentry(() => appRunner(args));

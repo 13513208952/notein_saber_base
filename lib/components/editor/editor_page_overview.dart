@@ -205,7 +205,7 @@ class _EditorPageOverviewState extends State<EditorPageOverview> {
         builder: (context, tab, _) => Column(
           children: [
             SizedBox(
-              height: 58,
+              height: 42,
               child: Row(
                 children: [
                   const SizedBox(width: 48),
@@ -283,7 +283,7 @@ class _EditorPageOverviewState extends State<EditorPageOverview> {
     final change = widget.onMetadataChanged;
     final date = _date;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 5, 10, 5),
+      padding: const EdgeInsets.fromLTRB(10, 2, 10, 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -292,10 +292,10 @@ class _EditorPageOverviewState extends State<EditorPageOverview> {
             child: InkWell(
               onTap: widget.onOpenDocuments,
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 3),
+                padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 3),
                 child: Row(
                   children: [
-                    Flexible(child: Text(coreInfo.fileName, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    Flexible(child: Text(coreInfo.fileName, maxLines: 2, overflow: TextOverflow.ellipsis)),
                     const Icon(Icons.expand_more, size: 18),
                   ],
                 ),
@@ -725,7 +725,6 @@ class _PageThumbnailState extends State<_PageThumbnail> {
                     height: size.height,
                     coreInfo: widget.coreInfo,
                     currentStroke: null,
-                    currentStrokeDetectedShape: null,
                     currentSelection: null,
                     currentToolIsSelect: false,
                     currentScale: fitted.destination.width / size.width,

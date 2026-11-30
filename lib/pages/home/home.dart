@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:saber/components/navbar/responsive_navbar.dart';
-import 'package:saber/components/settings/update_manager.dart';
 import 'package:saber/components/theming/dynamic_material_app.dart';
 import 'package:saber/pages/home/browse.dart';
 import 'package:saber/pages/home/settings.dart';
@@ -32,13 +31,6 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     DynamicMaterialApp.addFullscreenListener(_setState);
     super.initState();
-    _showDialogs();
-  }
-
-  void _showDialogs() async {
-    await null; // initState must be completed before using context
-    if (!mounted) return;
-    UpdateManager.showUpdateDialog(context);
   }
 
   void _setState() {

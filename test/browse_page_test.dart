@@ -17,6 +17,38 @@ void main() {
     });
     tearDown(() => BrowsePage.overrideChildren = null);
 
+    test('default titles use hexadecimal counters and skip existing SBN files', () async {
+      final directory = await FileManager.getFile('/placeholder').parent.createTemp('note-titles-');
+      addTearDown(() => directory.delete(recursive: true));
+      final folder = '/${directory.uri.pathSegments.where((segment) => segment.isNotEmpty).last}/';
+      for (var number = 1; number <= 17; number++) {
+        final path = await FileManager.newFilePath(folder);
+        expect(path, '$folder${'New note '}${number.toRadixString(16)}');
+        await FileManager.getFile('$path${number.isOdd ? '.sbn' : '.sbn2'}').create();
+      }
+    });
+
+    testWidgets('library menu dismisses from the backdrop and opens favorites', (tester) async {
+      await tester.pumpWidget(_BrowseApp(
+        path: null, children: DirectoryChildren(const [], const []),
+      ));
+      await tester.pumpAndSettle();
+      final menu = find.byIcon(Icons.menu);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.text('All documents'), findsOneWidget);
+      expect(find.text('Log in'), findsNothing);
+      await tester.tapAt(const Offset(650, 270));
+      await tester.pumpAndSettle();
+      expect(find.text('All documents'), findsNothing);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('My favorites'));
+      await tester.pumpAndSettle();
+      expect(find.text('All documents'), findsNothing);
+      expect(find.text('My favorites'), findsOneWidget);
+    });
+
     for (final depth in [0, 1, 4]) {
       final path = switch (depth) {
         0 => null,
