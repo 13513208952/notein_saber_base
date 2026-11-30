@@ -218,7 +218,6 @@ class EditorState extends State<_EditorPane> {
 
   ValueNotifier<SavingState> savingState = ValueNotifier(SavingState.saved);
   Timer? _delayedSaveTimer;
-  Future<void>? _fileSave;
   Timer? _watchServerTimer;
 
   // used to prevent accidentally drawing when pinch zooming
@@ -1115,18 +1114,28 @@ class EditorState extends State<_EditorPane> {
   void autosaveAfterDelay() {
     if (history.isCurrentStateSaved) return cancelAutosaveAndMarkSaved();
 
-    if (_fileSave == null) savingState.value = .waitingToSave;
-    if (_delayedSaveTimer?.isActive ?? false) return;
-    final delay = stows.autosaveDelay.value;
-    if (delay < 0) return;
-    _delayedSaveTimer = Timer(Duration(milliseconds: math.min(delay, 1500)), () {
-      _delayedSaveTimer = null;
-      if (_drawing) {
-        autosaveAfterDelay();
-      } else {
-        unawaited(saveToFile());
+    late final void Function() callback;
+
+    void startTimer() {
+      _delayedSaveTimer?.cancel();
+      if (stows.autosaveDelay.value < 0) return;
+      _delayedSaveTimer = Timer(
+        Duration(milliseconds: stows.autosaveDelay.value),
+        callback,
+      );
+    }
+
+    callback = () {
+      if (Pen.currentStroke != null) {
+        // Don't save yet if the pen is currently drawing.
+        startTimer();
+        return;
       }
-    });
+      saveToFile();
+    };
+
+    savingState.value = .waitingToSave;
+    startTimer();
   }
 
   void cancelAutosaveAndMarkSaved() {
@@ -1137,29 +1146,21 @@ class EditorState extends State<_EditorPane> {
 
   Future<void> saveToFile() async {
     if (coreInfo.readOnly) return;
-    if (_fileSave case final pending?) {
-      await pending;
-      if (savingState.value == .waitingToSave) await saveToFile();
-      return;
+    switch (savingState.value) {
+      case .saved:
+        return;
+      case .saving:
+        log.warning('saveToFile() called while already saving');
+        return;
+      case .waitingToSave:
+        _delayedSaveTimer?.cancel();
+        savingState.value = .saving;
     }
     if (history.isCurrentStateSaved) return cancelAutosaveAndMarkSaved();
-    _delayedSaveTimer?.cancel();
-    final work = _saveDocument();
-    _fileSave = work;
-    try {
-      await work;
-    } finally {
-      _fileSave = null;
-    }
-  }
-
-  Future<void> _saveDocument() async {
-    savingState.value = .saving;
 
     await _renameFileNow();
 
     final filePath = coreInfo.filePath + Editor.extension;
-    final state = history.currentState;
     final Uint8List bson;
     final OrderedAssetCache assets;
     coreInfo.assetCache.allowRemovingAssets = false;
@@ -1173,16 +1174,21 @@ class EditorState extends State<_EditorPane> {
     try {
       await ReferenceNoteStorage.snapshot(filePath);
       await Future.wait([
-        for (var i = 0; i < assets.length; i++)
-          assets.getBytes(i).then((bytes) => FileManager.writeFile(
-            '$filePath.$i', bytes, awaitWrite: true, atomic: true,
-          )),
+        FileManager.writeFile(filePath, bson, awaitWrite: true),
+        for (int i = 0; i < assets.length; ++i)
+          assets
+              .getBytes(i)
+              .then(
+                (bytes) => FileManager.writeFile(
+                  '$filePath.$i',
+                  bytes,
+                  awaitWrite: true,
+                ),
+              ),
+        FileManager.removeUnusedAssets(filePath, numAssets: assets.length),
       ]);
-      await FileManager.writeFile(filePath, bson, awaitWrite: true, atomic: true);
-      await FileManager.removeUnusedAssets(filePath, numAssets: assets.length);
-      history.markStateAsSaved(state);
-      savingState.value = history.isCurrentStateSaved ? .saved : .waitingToSave;
-      if (!history.isCurrentStateSaved && mounted) autosaveAfterDelay();
+      savingState.value = .saved;
+      history.markLastChangeAsSaved();
     } catch (e, st) {
       log.severe('Failed to save file: $e', e, st);
       savingState.value = .waitingToSave;
@@ -1435,6 +1441,7 @@ class EditorState extends State<_EditorPane> {
     );
 
     if (mounted) setState(() {});
+    autosaveAfterDelay();
 
     try {
       await saveToFile();

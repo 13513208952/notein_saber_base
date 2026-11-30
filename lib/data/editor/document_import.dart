@@ -135,14 +135,12 @@ Future<void> importReferenceDocument(
         '$destination.$i',
         await assets.getBytes(i),
         awaitWrite: true,
-        atomic: true,
       );
     }
     await FileManager.writeFile(
       destination,
       bson,
       awaitWrite: true,
-      atomic: true,
     );
   } finally {
     note.dispose();

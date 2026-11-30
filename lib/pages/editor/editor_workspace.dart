@@ -51,22 +51,9 @@ class _EditorWorkspaceState extends State<Editor>
   _SelectionAcrossPanes? _selectionDrag;
   bool get _movingObjects => _transferringImage || _selectionDrag != null;
 
-  late final AppLifecycleListener _lifecycle;
-
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onStateChange: (state) {
-      if (state != .inactive && state != .hidden && state != .paused) return;
-      for (final slot in _slots) {
-        final pane = slot.state;
-        if (pane == null) continue;
-        if (pane._drawing) {
-          pane.onDrawEnd(ScaleEndDetails());
-        }
-        if (pane.savingState.value != .saved) unawaited(pane.saveToFile());
-      }
-    });
     DynamicMaterialApp.addFullscreenListener(_refresh);
     stows.editorActionOrder.addListener(_refresh);
     stows.editorHiddenActions.addListener(_refresh);
@@ -623,7 +610,6 @@ class _EditorWorkspaceState extends State<Editor>
 
   @override
   void dispose() {
-    _lifecycle.dispose();
     _canvasInteractions.dispose();
     DynamicMaterialApp.removeFullscreenListener(_refresh);
     stows.editorActionOrder.removeListener(_refresh);

@@ -88,9 +88,6 @@ class EditorHistory {
     _isRedoPossible = false;
   }
 
-  Historic? get currentState => _past.lastOrNull;
-
-  void markStateAsSaved(Historic? state) => _lastSaved = state;
   /// Marks the last change as saved to disk.
   /// This does not modify the history stacks, but allows us to know
   /// whether the current state is saved or not.
