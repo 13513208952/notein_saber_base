@@ -10,6 +10,36 @@ const homeAccent = Color(0xff2989cf);
 const homeDivider = Color(0x13ffffff);
 const homePaper = Color(0xfffdfaf4);
 
+const referencePaperColors = [
+  ('Cream', '米黄色', Color(0xffffe8b8)),
+  ('White', '白色', homePaper),
+  ('Mist', '雾青', Color(0xffe8f0ee)),
+  ('Gray', '浅灰', Color(0xffe8e4e5)),
+  ('Dark', '深色', Color(0xff292929)),
+];
+
+class ReferencePaperSwatch extends StatelessWidget {
+  const ReferencePaperSwatch(this.color, {super.key, required this.selected});
+
+  final Color color;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: 20,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(3),
+        border: Border.all(
+          color: selected ? const Color(0xff0785f4) : Colors.white24,
+          width: selected ? 1.5 : 1,
+        ),
+      ),
+    ),
+  );
+}
+
 ThemeData referenceHomeTheme(BuildContext context) {
   final theme = Theme.of(context);
   return theme.copyWith(

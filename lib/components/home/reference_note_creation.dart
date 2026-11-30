@@ -282,13 +282,6 @@ class _NoteDraft {
   final Color? cover;
 }
 
-const _paperColors = [
-  ('Cream', '米色', _cream),
-  ('White', '白色', homePaper),
-  ('Mist', '雾青', Color(0xffe8f0ee)),
-  ('Gray', '浅灰', Color(0xffe8e4e5)),
-  ('Dark', '深色', Color(0xff292929)),
-];
 
 const _patternGroups = [
   ('Basic', '基本', [CanvasBackgroundPattern.none, CanvasBackgroundPattern.lined, CanvasBackgroundPattern.grid, CanvasBackgroundPattern.dots]),
@@ -569,13 +562,13 @@ class _TemplatePageState extends State<_TemplatePage> {
               padding: const EdgeInsetsDirectional.only(start: 7, end: 12),
               child: Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
             ),
-            for (final (english, chinese, swatch) in _paperColors)
+            for (final (english, chinese, swatch) in referencePaperColors)
               IconButton(
                 tooltip: homeLabel(context, english, chinese),
                 isSelected: swatch == color && (!forCover || _solidCover),
                 visualDensity: VisualDensity.compact,
-                icon: _TemplateSwatch(swatch, selected: swatch == color && (!forCover || _solidCover)),
-                selectedIcon: _TemplateSwatch(swatch, selected: true),
+                icon: ReferencePaperSwatch(swatch, selected: false),
+                selectedIcon: ReferencePaperSwatch(swatch, selected: true),
                 onPressed: () => setState(() {
                   if (forCover) {
                     _cover = swatch;
@@ -633,22 +626,6 @@ class _TemplatePageState extends State<_TemplatePage> {
       ]),
     );
   }
-}
-
-class _TemplateSwatch extends StatelessWidget {
-  const _TemplateSwatch(this.color, {required this.selected});
-  final Color color;
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) => SizedBox.square(
-    dimension: 20,
-    child: DecoratedBox(decoration: BoxDecoration(
-      color: color,
-      borderRadius: BorderRadius.circular(3),
-      border: Border.all(color: selected ? _blue : Colors.white24, width: selected ? 1.5 : 1),
-    )),
-  );
 }
 
 class HomePaperPreview extends StatelessWidget {

@@ -31,7 +31,8 @@ import 'package:saber/components/editor/editor_export_dialog.dart';
 import 'package:saber/components/editor/editor_pen_palette.dart';
 import 'package:saber/components/home/reference_note_creation.dart';
 import 'package:saber/components/home/reference_note_storage.dart';
-import 'package:saber/components/home/reference_home_style.dart' show homePopupPosition;
+import 'package:saber/components/home/reference_home_style.dart'
+    show ReferencePaperSwatch, homePopupPosition, referencePaperColors;
 import 'package:saber/components/settings/reference_settings.dart';
 import 'package:saber/components/editor/read_only_banner.dart';
 import 'package:saber/components/theming/adaptive_alert_dialog.dart';
@@ -625,6 +626,9 @@ class EditorState extends State<_EditorPane> {
 
       case (final HistoricBackgroundPatternChange historic):
         coreInfo.backgroundPattern = historic.change.previous;
+
+      case (final HistoricPaperColorChange historic):
+        coreInfo.backgroundColor = historic.change.previous;
 
       case (final HistoricMetadataChange historic):
         final change = historic.change;
@@ -1965,6 +1969,18 @@ class EditorState extends State<_EditorPane> {
         pageIndex: currentPageIndex,
         change: Change(previous: previous, current: pattern),
       ));
+      autosaveAfterDelay();
+    });
+  }
+
+  void _setPaperColor(Color color) {
+    if (!_canEdit || color == coreInfo.backgroundColor) return;
+    setState(() {
+      final previous = coreInfo.backgroundColor;
+      coreInfo.backgroundColor = color;
+      history.recordChange(
+        HistoricPaperColorChange(change: Change(previous: previous, current: color)),
+      );
       autosaveAfterDelay();
     });
   }

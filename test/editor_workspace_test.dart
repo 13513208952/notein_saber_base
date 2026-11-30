@@ -404,6 +404,53 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('change template uses the creation swatches without changing the pattern',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1000, 750);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final autosave = stows.autosaveDelay.value;
+    stows.autosaveDelay.value = -1;
+    addTearDown(() => stows.autosaveDelay.value = autosave);
+    const path = '/Paper colors';
+    await tester.runAsync(() => _seedNote(path));
+    await tester.pumpWidget(TranslationProvider(
+      child: const MaterialApp(home: Editor(path: path)),
+    ));
+    final state = tester.state<EditorState>(findEditorPanes());
+    await _waitFor(tester, () => state.coreInfo.filePath == path);
+    final original = state.coreInfo.backgroundColor;
+    final pattern = state.coreInfo.backgroundPattern;
+
+    await tester.tap(find.byTooltip('More editor options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change template'));
+    await tester.pumpAndSettle();
+    expect(find.text('Paper color'), findsOneWidget);
+    const names = ['Cream', 'White', 'Mist', 'Gray', 'Dark'];
+    Finder swatch(String name) => find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == name,
+    ).hitTestable();
+    final centers = names.map((name) => tester.getCenter(swatch(name))).toList();
+    expect(centers.map((point) => point.dy).toSet(), hasLength(1));
+    expect(centers.map((point) => point.dx), orderedEquals(
+      centers.map((point) => point.dx).toList()..sort(),
+    ));
+
+    await tester.tap(swatch('Mist'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(swatch('Mist')).isSelected, isTrue);
+    expect(state.coreInfo.backgroundColor, const Color(0xffe8f0ee));
+    expect(state.coreInfo.backgroundPattern, pattern);
+    state.undo();
+    expect(state.coreInfo.backgroundColor, original);
+    state.redo();
+    expect(state.coreInfo.backgroundColor, const Color(0xffe8f0ee));
+    state.cancelAutosaveAndMarkSaved();
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'standard templates restore paper, orientation and cover but not the title',
     (tester) async {

@@ -303,3 +303,10 @@ class const HistoricBackgroundPatternChange({
   HistoricBackgroundPatternChange reverse() =>
       .new(pageIndex: pageIndex, change: change.reverse());
 }
+
+class const HistoricPaperColorChange({
+  required final Change<Color?> change,
+}) extends Historic {
+  @override
+  HistoricPaperColorChange reverse() => .new(change: change.reverse());
+}

@@ -316,6 +316,28 @@ class _EditorMoreOptionsState extends State<_EditorMoreOptions> {
     shrinkWrap: true,
     padding: const EdgeInsets.symmetric(vertical: 6),
     children: [
+      _section(context.panelText('Paper color', '纸张颜色')),
+      Padding(
+        padding: const EdgeInsetsDirectional.only(start: 12, end: 12),
+        child: Wrap(
+          children: [
+            for (final (english, chinese, color) in referencePaperColors)
+              IconButton(
+                tooltip: context.panelText(english, chinese),
+                isSelected: color == _editor.coreInfo.backgroundColor,
+                visualDensity: VisualDensity.compact,
+                icon: ReferencePaperSwatch(color, selected: false),
+                selectedIcon: ReferencePaperSwatch(color, selected: true),
+                onPressed: !_editor._canEdit
+                    ? null
+                    : () {
+                        _editor._setPaperColor(color);
+                        setState(() {});
+                      },
+              ),
+          ],
+        ),
+      ),
       for (final pattern in const [
         CanvasBackgroundPattern.none,
         CanvasBackgroundPattern.lined,
