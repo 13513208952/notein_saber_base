@@ -17,6 +17,16 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(fallbackKeystorePropertiesFile))
 }
 
+// The pinned runtime is prepared outside the checkout from LibreOffice sources.
+val officeRuntime = providers.environmentVariable("SABER_OFFICE_RUNTIME").orNull?.let(::File)
+if (officeRuntime != null) {
+    require(File(officeRuntime, "lib/arm64-v8a/liblo-native-code.so").isFile &&
+        File(officeRuntime, "assets/program/unorc").isFile &&
+        File(officeRuntime, "java/org/libreoffice/kit/Office.java").isFile) {
+        "SABER_OFFICE_RUNTIME is not a complete LibreOfficeKit runtime: $officeRuntime"
+    }
+}
+
 android {
     namespace = "com.adilhanney.saber"
     compileSdk = 37
@@ -34,6 +44,8 @@ android {
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
+        buildConfigField("boolean", "BUNDLED_OFFICE", (officeRuntime != null).toString())
+        buildConfigField("String", "OFFICE_RUNTIME_VERSION", "\"26.2.7.3\"")
         versionName = flutter.versionName
     }
 
@@ -48,14 +60,25 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName("release")
+            proguardFiles("proguard-rules.pro")
         }
         debug {
             signingConfig = signingConfigs.getByName("release")
         }
     }
 
+    buildFeatures.buildConfig = true
+    if (officeRuntime != null) {
+        sourceSets.getByName("main") {
+            assets.srcDir(File(officeRuntime, "assets"))
+            jniLibs.srcDir(File(officeRuntime, "lib"))
+            java.srcDir(File(officeRuntime, "java"))
+        }
+    }
+
     packaging {
         jniLibs.pickFirsts.add("lib/*/libc++_shared.so")
+        if (officeRuntime != null) jniLibs.useLegacyPackaging = true
     }
 }
 

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -13,8 +14,14 @@ import 'package:saber/data/editor/page.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/pages/editor/editor.dart';
 
-bool get canConvertOfficeLocally =>
-    Platform.isLinux || Platform.isMacOS || Platform.isWindows;
+const _officeImportChannel = MethodChannel('saber/office_import');
+
+Future<bool> canConvertOfficeLocally() async {
+  if (Platform.isAndroid) {
+    return await _officeImportChannel.invokeMethod<bool>('available') ?? false;
+  }
+  return Platform.isLinux || Platform.isMacOS || Platform.isWindows;
+}
 
 Future<List<EditorPage>> readPdfPages(
   EditorCoreInfo note,
@@ -90,7 +97,7 @@ Future<void> importReferenceDocument(
               'xls',
               'xlsx',
             }.contains(extension) &&
-            canConvertOfficeLocally) {
+            await canConvertOfficeLocally()) {
           pdfPath = await _renderOffice(staging, file, extension!);
         } else {
           throw const FormatException(
@@ -133,6 +140,14 @@ Future<String> _renderOffice(
 ) async {
   final input = File(p.join(staging.path, 'document.$extension'));
   await _copyPickedFile(file, input);
+  final output = File(p.join(staging.path, 'document.pdf'));
+  if (Platform.isAndroid) {
+    await _officeImportChannel.invokeMethod<void>('convert', {
+      'input': input.path,
+      'output': output.path,
+    });
+    return output.path;
+  }
   final programFiles = Platform.environment['ProgramFiles'];
   final executable = Platform.isMacOS
       ? '/Applications/LibreOffice.app/Contents/MacOS/soffice'
@@ -149,7 +164,6 @@ Future<String> _renderOffice(
     staging.path,
     input.path,
   ]);
-  final output = File(p.join(staging.path, 'document.pdf'));
   if (result.exitCode != 0 ||
       !await output.exists() ||
       await output.length() == 0) {

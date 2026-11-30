@@ -13,6 +13,7 @@ import android.content.Intent.FLAG_ACTIVITY_NEW_TASK
 class MainActivity: FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        OfficeImport.register(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "saber/office_import"))
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "saber/export_documents")
             .setMethodCallHandler { call, result ->
                 if (call.method != "writeImages") {

@@ -136,7 +136,8 @@ class _HomeCreateButtonsState extends State<HomeCreateButtons> {
 
   Future<void> _import(String folder, _CreateAction action) async {
     final office = action == .ppt || action == .doc || action == .excel;
-    final renderedPdf = action == .epub || (office && !canConvertOfficeLocally);
+    final renderedPdf = action == .epub || (office && !await canConvertOfficeLocally());
+    if (!mounted) return;
     if (renderedPdf && !await _confirmRenderedPdf(epub: action == .epub)) return;
     if (!mounted) return;
     final extensions = renderedPdf ? const ['pdf'] : switch (action) {
@@ -177,8 +178,8 @@ class _HomeCreateButtonsState extends State<HomeCreateButtons> {
         FileManager.log.warning('Cannot import ${file.name}', error, trace);
         if (!mounted) return;
         final message = office && !renderedPdf
-            ? homeLabel(context, 'Could not render with LibreOffice. Check that it is installed, or export a PDF from Office first.',
-                '无法使用 LibreOffice 渲染。请检查是否已安装，或先在 Office 中导出 PDF。')
+            ? homeLabel(context, 'Could not render with LibreOffice. You can export a PDF from the Office app and import that instead.',
+                'LibreOffice 无法渲染此文档。可在 Office 应用中导出 PDF 后再导入。')
             : homeLabel(context, 'Could not import file', '无法导入文件');
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$message\n${file.name}')));
         return;
