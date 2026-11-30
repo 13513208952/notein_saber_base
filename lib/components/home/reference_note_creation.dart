@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
@@ -136,7 +138,8 @@ class _HomeCreateButtonsState extends State<HomeCreateButtons> {
 
   Future<void> _import(String folder, _CreateAction action) async {
     final office = action == .ppt || action == .doc || action == .excel;
-    final renderedPdf = action == .epub || (office && !await canConvertOfficeLocally());
+    final renderedPdf = (action == .epub && !Platform.isAndroid) ||
+        (office && !await canConvertOfficeLocally());
     if (!mounted) return;
     if (renderedPdf && !await _confirmRenderedPdf(epub: action == .epub)) return;
     if (!mounted) return;
@@ -145,6 +148,7 @@ class _HomeCreateButtonsState extends State<HomeCreateButtons> {
       _CreateAction.ppt => ['ppt', 'pptx'],
       _CreateAction.doc => ['doc', 'docx'],
       _CreateAction.excel => ['xls', 'xlsx'],
+      _CreateAction.epub => ['epub'],
       _CreateAction.photo => ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
       _CreateAction.saber => ['sba', 'sbn2', 'sbn'],
       _ => throw ArgumentError.value(action),

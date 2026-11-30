@@ -15,6 +15,7 @@ import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/pages/editor/editor.dart';
 
 const _officeImportChannel = MethodChannel('saber/office_import');
+const _epubImportChannel = MethodChannel('saber/epub_import');
 
 Future<bool> canConvertOfficeLocally() async {
   if (Platform.isAndroid) {
@@ -80,15 +81,25 @@ Future<void> importReferenceDocument(
     } else {
       final file = files.single;
       final extension = file.extension?.toLowerCase();
-      final String pdfPath;
-      if (extension == 'pdf' && file.path != null) {
-        pdfPath = file.path!;
+      final List<String> pdfPaths;
+      final localPath = file.path;
+      if (extension == 'pdf' && localPath != null) {
+        pdfPaths = [localPath];
       } else {
         final temp = await getTemporaryDirectory();
         staging = await temp.createTemp('saber-document-');
         if (extension == 'pdf') {
-          pdfPath = p.join(staging.path, 'document.pdf');
-          await _copyPickedFile(file, File(pdfPath));
+          final path = p.join(staging.path, 'document.pdf');
+          await _copyPickedFile(file, File(path));
+          pdfPaths = [path];
+        } else if (extension == 'epub' && Platform.isAndroid) {
+          final source = File(p.join(staging.path, 'document.epub'));
+          await _copyPickedFile(file, source);
+          pdfPaths = await _epubImportChannel.invokeListMethod<String>(
+            'convert',
+            {'input': source.path},
+          ) ?? const [];
+          if (pdfPaths.isEmpty) throw const FormatException('EPUB has no rendered pages');
         } else if (const {
               'doc',
               'docx',
@@ -98,17 +109,23 @@ Future<void> importReferenceDocument(
               'xlsx',
             }.contains(extension) &&
             await canConvertOfficeLocally()) {
-          pdfPath = await _renderOffice(staging, file, extension!);
+          pdfPaths = [await _renderOffice(staging, file, extension!)];
         } else {
           throw const FormatException(
             'Export a PDF from the original application to retain the layout',
           );
         }
       }
-      try {
-        note.pages.addAll(await readPdfPages(note, pdfPath));
-      } finally {
-        await note.assetCache.pdfDocumentCache.close(pdfPath);
+      for (final pdfPath in pdfPaths) {
+        try {
+          final pages = await readPdfPages(note, pdfPath);
+          for (final page in pages) {
+            page.updatePageIndex(note.pages.length);
+            note.pages.add(page);
+          }
+        } finally {
+          await note.assetCache.pdfDocumentCache.close(pdfPath);
+        }
       }
     }
     final (bson, assets) = note.saveToBinary(currentPageIndex: 0);
