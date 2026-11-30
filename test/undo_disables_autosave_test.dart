@@ -27,7 +27,8 @@ void main() {
       await tester.pumpWidget(
         TranslationProvider(child: MaterialApp(home: Editor())),
       );
-      editorState = tester.state<EditorState>(find.byType(Editor));
+      await tester.pump();
+      editorState = tester.state<EditorState>(findEditorPanes());
       expect(editorState.coreInfo.readOnly, isFalse);
 
       SavingState getSavingState() => tester
@@ -64,7 +65,8 @@ void main() {
       await tester.pumpWidget(
         TranslationProvider(child: MaterialApp(home: Editor())),
       );
-      editorState = tester.state<EditorState>(find.byType(Editor));
+      await tester.pump();
+      editorState = tester.state<EditorState>(findEditorPanes());
       expect(editorState.coreInfo.readOnly, isFalse);
 
       SavingState getSavingState() => tester

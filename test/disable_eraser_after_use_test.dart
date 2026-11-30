@@ -7,6 +7,7 @@ import 'package:saber/data/tools/eraser.dart';
 import 'package:saber/data/tools/pen.dart';
 import 'package:saber/pages/editor/editor.dart';
 
+import 'utils/test_editor.dart';
 import 'utils/test_mock_channel_handlers.dart';
 
 void main() {
@@ -20,7 +21,7 @@ void main() {
         stows.disableEraserAfterUse.value = disableEraserAfterUse;
 
         await tester.pumpWidget(MaterialApp(home: Editor()));
-        final state = tester.state<EditorState>(find.byType(Editor));
+        final state = tester.state<EditorState>(findEditorPanes());
         addTearDown(state.cancelAutosaveAndMarkSaved);
 
         state.currentTool = Eraser();

@@ -21,8 +21,8 @@ class EditorPenPalette extends StatefulWidget {
     required this.tool,
     required this.setTool,
     required this.setColor,
-    required this.showColors,
     required this.quillFocus,
+    required this.canvasInteractions,
     required this.duplicateSelection,
     required this.deleteSelection,
   });
@@ -30,8 +30,8 @@ class EditorPenPalette extends StatefulWidget {
   final Tool tool;
   final ValueChanged<Tool> setTool;
   final ValueChanged<Color> setColor;
-  final VoidCallback showColors;
   final ValueListenable<QuillStruct?> quillFocus;
+  final Listenable canvasInteractions;
   final VoidCallback duplicateSelection;
   final VoidCallback deleteSelection;
 
@@ -77,13 +77,37 @@ class _EditorPenPaletteState extends State<EditorPenPalette> {
   ];
   final _activeWidths = <ToolId, int>{};
   int? _editingWidth;
+  bool _editingDepth = false;
   var _eraserMode = EraserMode.trajectory;
   var _eraserSize = 4.0;
 
   @override
+  void initState() {
+    super.initState();
+    widget.canvasInteractions.addListener(_dismissDepth);
+  }
+
+  void _dismissDepth() {
+    if (_editingDepth) setState(() => _editingDepth = false);
+  }
+
+  @override
+  void dispose() {
+    widget.canvasInteractions.removeListener(_dismissDepth);
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant EditorPenPalette oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.tool.toolId != oldWidget.tool.toolId) _editingWidth = null;
+    if (oldWidget.canvasInteractions != widget.canvasInteractions) {
+      oldWidget.canvasInteractions.removeListener(_dismissDepth);
+      widget.canvasInteractions.addListener(_dismissDepth);
+    }
+    if (widget.tool.toolId != oldWidget.tool.toolId) {
+      _editingWidth = null;
+      _editingDepth = false;
+    }
   }
 
   String _toolName(BuildContext context, ToolId id) => switch (id) {
@@ -133,6 +157,7 @@ class _EditorPenPaletteState extends State<EditorPenPalette> {
     final selected = _activeWidth(pen, widths) == index;
     setState(() {
       pen.options.size = widths[index] * _widthScale(pen);
+      _editingDepth = false;
       _activeWidths[pen.toolId] = index;
       _editingWidth = edit || selected && _editingWidth != index ? index : null;
     });
@@ -213,11 +238,15 @@ class _EditorPenPaletteState extends State<EditorPenPalette> {
         ),
         if (widget.tool is Pen)
           IconButton(
-            tooltip: t.editor.toolbar.toggleColors,
+            tooltip: context.panelText('Color depth', '颜色深度'),
             visualDensity: VisualDensity.compact,
             iconSize: 18,
-            icon: const Icon(Icons.star_border_rounded),
-            onPressed: widget.showColors,
+            isSelected: _editingDepth,
+            icon: const Icon(Icons.tonality),
+            onPressed: () => setState(() {
+              _editingDepth = !_editingDepth;
+              _editingWidth = null;
+            }),
           ),
       ],
     );
@@ -286,42 +315,38 @@ class _EditorPenPaletteState extends State<EditorPenPalette> {
 
   Widget _penWidths(BuildContext context, Pen pen, int index) {
     final scale = _widthScale(pen);
-    final label = pen.options.size / scale;
-    return SizedBox(
-      width: 228,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              IconButton(
-                tooltip: MaterialLocalizations.of(context).closeButtonLabel,
-                icon: const Icon(Icons.arrow_drop_down),
-                onPressed: () => setState(() => _editingWidth = null),
-              ),
-              Expanded(child: Text(context.panelText('Brush width', '笔刷粗细'))),
-              Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: Text(label.toStringAsFixed(2)),
-              ),
-            ],
-          ),
-          Slider(
-            min: pen.sizeMin / scale,
-            max: pen.sizeMax / scale,
-            divisions: ((pen.sizeMax - pen.sizeMin) / scale * 100).round(),
-            value: label.clamp(pen.sizeMin / scale, pen.sizeMax / scale),
-            activeColor: Colors.white,
-            inactiveColor: Colors.white30,
-            onChanged: (value) =>
-                setState(() => pen.options.size = value * scale),
-            onChangeEnd: (value) {
-              final prefs = _widthPrefs(pen);
-              setState(() => prefs.value = [...prefs.value]..[index] = value);
-            },
-          ),
-        ],
+    return _PenAdjustment(
+      key: ValueKey((pen.toolId, index)),
+      label: context.panelText('Brush width', '笔刷粗细'),
+      value: (pen.options.size / scale).clamp(
+        pen.sizeMin / scale,
+        pen.sizeMax / scale,
       ),
+      min: pen.sizeMin / scale,
+      max: pen.sizeMax / scale,
+      format: (value) => value.toStringAsFixed(2),
+      onClose: () => setState(() => _editingWidth = null),
+      onChanged: (value) => pen.options.size = value * scale,
+      onChangeEnd: (value) {
+        final rounded = (value * 100).roundToDouble() / 100;
+        pen.options.size = rounded * scale;
+        final prefs = _widthPrefs(pen);
+        setState(() => prefs.value = [...prefs.value]..[index] = rounded);
+      },
+    );
+  }
+
+  Widget _colorDepth(BuildContext context, Pen pen, bool invert) {
+    final tone = HSLColor.fromColor(pen.color.withAlpha(255));
+    Color colorAt(double depth) => tone.withLightness(1 - depth).toColor();
+    return _PenAdjustment(
+      key: const ValueKey('color-depth'),
+      value: 1 - tone.lightness,
+      label: context.panelText('Color depth', '颜色深度'),
+      format: (value) => '${(value * 100).round()}%',
+      onClose: () => setState(() => _editingDepth = false),
+      colorAt: (value) => colorAt(value).withInversion(invert),
+      onChangeEnd: (value) => widget.setColor(colorAt(value)),
     );
   }
 
@@ -484,7 +509,8 @@ class _EditorPenPaletteState extends State<EditorPenPalette> {
                         ),
                       ),
               ),
-            if (editingWidth != null && tool is Pen || hasSelection)
+            if ((editingWidth != null || _editingDepth) && tool is Pen ||
+                hasSelection)
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: _PaletteSurface(
@@ -494,6 +520,8 @@ class _EditorPenPaletteState extends State<EditorPenPalette> {
                     children: [
                       if (editingWidth != null && tool is Pen)
                         _penWidths(context, tool, editingWidth),
+                      if (_editingDepth && tool is Pen)
+                        _colorDepth(context, tool, invert),
                       if (hasSelection) ...[
                         IconButton(
                           tooltip: t.editor.selectionBar.duplicate,
@@ -536,6 +564,154 @@ class _EditorPenPaletteState extends State<EditorPenPalette> {
         );
       },
     );
+  }
+}
+
+class _PenAdjustment extends StatefulWidget {
+  const _PenAdjustment({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.format,
+    required this.onClose,
+    required this.onChangeEnd,
+    this.onChanged,
+    this.colorAt,
+    this.min = 0,
+    this.max = 1,
+  });
+
+  final String label;
+  final double value, min, max;
+  final String Function(double) format;
+  final VoidCallback onClose;
+  final ValueChanged<double>? onChanged;
+  final ValueChanged<double> onChangeEnd;
+  final Color Function(double)? colorAt;
+
+  @override
+  State<_PenAdjustment> createState() => _PenAdjustmentState();
+}
+
+class _PenAdjustmentState extends State<_PenAdjustment> {
+  double? _live;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = _live ?? widget.value;
+    final shade = widget.colorAt;
+    return SizedBox(
+      width: 228,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              IconButton(
+                tooltip: MaterialLocalizations.of(context).closeButtonLabel,
+                icon: const Icon(Icons.arrow_drop_down),
+                onPressed: widget.onClose,
+              ),
+              Expanded(child: Text(widget.label)),
+              if (shade != null)
+                Container(
+                  width: 15,
+                  height: 15,
+                  margin: const EdgeInsets.only(right: 6),
+                  decoration: BoxDecoration(
+                    color: shade(value),
+                    border: Border.all(color: Colors.white54),
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: Text(widget.format(value)),
+              ),
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackShape: _PenAdjustmentTrack(shade == null ? null : shade(.5)),
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+              showValueIndicator: ShowValueIndicator.never,
+            ),
+            child: Slider(
+              min: widget.min,
+              max: widget.max,
+              value: value,
+              allowedInteraction: SliderInteraction.tapAndSlide,
+              activeColor: Colors.white,
+              semanticFormatterCallback: widget.format,
+              onChanged: (value) {
+                widget.onChanged?.call(value);
+                setState(() => _live = value);
+              },
+              onChangeEnd: (value) {
+                widget.onChangeEnd(value);
+                setState(() => _live = null);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PenAdjustmentTrack extends RoundedRectSliderTrackShape {
+  const _PenAdjustmentTrack(this.tone);
+  final Color? tone;
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset, {
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required Animation<double> enableAnimation,
+    required TextDirection textDirection,
+    required Offset thumbCenter,
+    Offset? secondaryOffset,
+    bool isDiscrete = false,
+    bool isEnabled = false,
+    double additionalActiveTrackHeight = 2,
+  }) {
+    final rect = getPreferredRect(
+      parentBox: parentBox,
+      offset: offset,
+      sliderTheme: sliderTheme,
+      isEnabled: isEnabled,
+      isDiscrete: isDiscrete,
+    );
+    final center = rect.center.dy;
+    final rtl = textDirection == TextDirection.rtl;
+    final start = rtl ? rect.right : rect.left;
+    final end = rtl ? rect.left : rect.right;
+    final canvas = context.canvas;
+    final paint = Paint()..color = Colors.white;
+    if (tone case final color?) {
+      paint.shader = LinearGradient(
+        begin: rtl ? Alignment.centerRight : Alignment.centerLeft,
+        end: rtl ? Alignment.centerLeft : Alignment.centerRight,
+        colors: [Colors.white, color, Colors.black],
+      ).createShader(rect);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect.inflate(1), const Radius.circular(6)),
+        paint,
+      );
+    } else {
+      canvas.drawPath(
+        Path()
+          ..moveTo(start, center - 1)
+          ..lineTo(end, center - 5)
+          ..lineTo(end, center + 5)
+          ..lineTo(start, center + 1)
+          ..close(),
+        paint,
+      );
+    }
   }
 }
 
@@ -646,24 +822,14 @@ class _ToolIllustration extends CustomPainter {
           paint..color = const Color(0xfff5d567),
         );
       case .eraser:
-        body(
-          15,
-          top,
-          const Color(0xff84a6b4),
-          const Color(0xffd7edf5),
-          radius: 6,
+        body(15, top + 18, const Color(0xff242424), const Color(0xff565455), radius: 3);
+        final tip = Rect.fromLTWH(-7.5, top, 15, 24);
+        canvas.drawRRect(
+          RRect.fromRectAndCorners(tip, topLeft: const Radius.circular(5), topRight: const Radius.circular(5)),
+          paint..shader = const LinearGradient(colors: [Color(0xffa04f60), Color(0xffeda0a9), Color(0xffb96173)]).createShader(tip),
         );
-        canvas.save();
-        canvas.clipRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromLTRB(-7.5, top, 7.5, 1),
-            const Radius.circular(6),
-          ),
-        );
-        for (var y = top + 2; y < 12; y += 5) {
-          line(-8, y, 8, y - 12, const Color(0x88f8ffff));
-        }
-        canvas.restore();
+        paint.shader = null;
+        line(-7, top + 24, 7, top + 24, const Color(0xff171717));
       case .select:
         body(13, top + 20, const Color(0xff17191b), const Color(0xff3f4346));
         shape(

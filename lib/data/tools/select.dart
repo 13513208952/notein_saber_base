@@ -7,9 +7,9 @@ import 'package:sbn/tool_id.dart';
 enum SelectionShape { freehand, rectangle }
 
 class Select extends Tool {
-  new _();
+  new();
 
-  static final _currentSelect = Select._();
+  static final _currentSelect = Select();
   static Select get currentSelect => _currentSelect;
 
   /// The minimum ratio of points inside a stroke or image

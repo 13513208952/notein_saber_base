@@ -10,6 +10,19 @@ import 'package:saber/data/extensions/change_notifier_extensions.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/i18n/strings.g.dart';
 
+class EditorImageDragScope extends InheritedWidget {
+  const EditorImageDragScope({
+    super.key, required this.onUpdate, required this.onDrop, required this.onCancel, required super.child,
+  });
+
+  final void Function(EditorImage, Offset position, Offset grab) onUpdate;
+  final bool Function(EditorImage, Offset position, Offset grab) onDrop;
+  final VoidCallback onCancel;
+
+  @override
+  bool updateShouldNotify(EditorImageDragScope oldWidget) => false;
+}
+
 class CanvasImage extends StatefulHookWidget {
   new({
     required this.filePath,
@@ -73,6 +86,7 @@ class _CanvasImageState extends State<CanvasImage> {
 
   Rect panStartRect = .zero;
   Offset panStartPosition = .zero;
+  Offset _imageGrab = .zero;
 
   @override
   void initState() {
@@ -99,6 +113,7 @@ class _CanvasImageState extends State<CanvasImage> {
 
     useListenable(widget.image);
     if (widget.readOnly) active = false;
+    final drag = widget.isBackground ? null : context.getInheritedWidgetOfExactType<EditorImageDragScope>();
 
     final currentBrightness = widget.image.invertible
         ? Theme.brightnessOf(context)
@@ -125,6 +140,10 @@ class _CanvasImageState extends State<CanvasImage> {
               onPanStart: active
                   ? (details) {
                       panStartRect = widget.image.dstRect;
+                      _imageGrab = Offset(
+                        details.localPosition.dx / max(panStartRect.width, 1),
+                        details.localPosition.dy / max(panStartRect.height, 1),
+                      );
                     }
                   : null,
               onPanUpdate: active
@@ -151,11 +170,22 @@ class _CanvasImageState extends State<CanvasImage> {
                           widget.image.dstRect.height,
                         );
                       });
+                      drag?.onUpdate(widget.image, details.globalPosition, _imageGrab);
                     }
                   : null,
               onPanEnd: active
                   ? (details) {
-                      if (panStartRect == widget.image.dstRect) return;
+                      if (drag?.onDrop(widget.image, details.globalPosition, _imageGrab) ?? false) {
+                        setState(() {
+                          widget.image.dstRect = panStartRect;
+                          panStartRect = .zero;
+                        });
+                        return;
+                      }
+                      if (panStartRect == widget.image.dstRect) {
+                        panStartRect = .zero;
+                        return;
+                      }
                       widget.image.onMoveImage?.call(
                         widget.image,
                         .fromLTRB(
@@ -168,6 +198,11 @@ class _CanvasImageState extends State<CanvasImage> {
                       panStartRect = .zero;
                     }
                   : null,
+              onPanCancel: !active ? null : () {
+                if (panStartRect != .zero) setState(() => widget.image.dstRect = panStartRect);
+                panStartRect = .zero;
+                drag?.onCancel();
+              },
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   border: Border.all(

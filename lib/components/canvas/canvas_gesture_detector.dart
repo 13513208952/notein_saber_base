@@ -21,12 +21,15 @@ class CanvasGestureDetector extends StatefulWidget {
   new({
     super.key,
     required this.filePath,
+    this.keyboardEnabled = true,
+    this.pageFitWidth,
     required this.isDrawGesture,
     this.onInteractionEnd,
     this.onPullAddPage,
     required this.onDrawStart,
     required this.onDrawUpdate,
     required this.onDrawEnd,
+    this.onDrawCancel,
     required this.updatePointerData,
     required this.onHovering,
     required this.onHoveringEnd,
@@ -43,6 +46,8 @@ class CanvasGestureDetector extends StatefulWidget {
            transformationController ?? TransformationController();
 
   final String filePath;
+  final bool keyboardEnabled;
+  final double? pageFitWidth;
 
   final bool Function(ScaleStartDetails scaleDetails) isDrawGesture;
   final ValueChanged<ScaleEndDetails>? onInteractionEnd;
@@ -50,6 +55,7 @@ class CanvasGestureDetector extends StatefulWidget {
   final ValueChanged<ScaleStartDetails> onDrawStart;
   final ValueChanged<ScaleUpdateDetails> onDrawUpdate;
   final ValueChanged<ScaleEndDetails> onDrawEnd;
+  final VoidCallback? onDrawCancel;
 
   /// Called when the pressure of the stylus changes.
   /// The [pressure] value is normalized into a range of 0 to 1.
@@ -212,19 +218,21 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
   Rect _panBoundsForPage(int pageIndex, double scale, Size viewport) {
     final width = viewport.width;
     final center = width * (1 - scale) / 2;
-    final double left;
-    final double right;
+    final pageWidth = pageIndex < widget.pages.length
+        ? min(widget.pages[pageIndex].size.width, widget.pageFitWidth ?? width) * scale
+        : width * scale;
+    final double left, right;
     if (_freePaper) {
-      final pageWidth = pageIndex < widget.pages.length
-          ? min(widget.pages[pageIndex].size.width, width) * scale
-          : width * scale;
       final visible = min(72.0, min(width, pageWidth) / 2);
       final range = (width + pageWidth) / 2 - visible;
       left = center - range;
       right = center + range;
     } else {
-      left = scale < 1 ? center : width * (1 - scale);
-      right = scale < 1 ? center : 0;
+      final range = widget.pageFitWidth != null && widget.pageFitWidth! > width
+          ? max(0.0, pageWidth - width) / 2
+          : max(0.0, width * (scale - 1)) / 2;
+      left = center - range;
+      right = center + range;
     }
     final vertical = _singlePageScroll
         ? _singlePagePanLimits(pageIndex, scale, viewport.height)
@@ -267,7 +275,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     }
   }
 
-  void _jumpToPage(int pageIndex, {bool fromBottom = false}) {
+  void jumpToPage(int pageIndex, {bool fromBottom = false}) {
+    if (pageIndex < 0 || pageIndex >= _pageCount) return;
     _finishVerticalPan(false, false);
     final controller = widget._transformationController;
     final matrix = controller.value;
@@ -341,7 +350,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
       if (current != null) {
         final next = distance < 0 ? current + 1 : current - 1;
         if (next >= 0 && next < _pageCount) {
-          _jumpToPage(next, fromBottom: distance > 0);
+          jumpToPage(next, fromBottom: distance > 0);
           return true;
         }
       }
@@ -540,7 +549,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     setInitialTransform();
     widget._transformationController.addListener(onTransformChanged);
     _motionPrefs.addListener(_onMotionPrefsChanged);
-    _assignKeybindings();
+    if (widget.keyboardEnabled) _assignKeybindings();
     super.initState();
   }
 
@@ -548,6 +557,14 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
   /// Wait for note to be loaded before setting the initial transform.
   @override
   void didUpdateWidget(CanvasGestureDetector oldWidget) {
+    if (oldWidget.keyboardEnabled != widget.keyboardEnabled) {
+      if (widget.keyboardEnabled) {
+        _assignKeybindings();
+      } else {
+        _removeKeybindings();
+        _arrowKeyPanTimers.clear();
+      }
+    }
     if (oldWidget.initialPageIndex != widget.initialPageIndex ||
         oldWidget.filePath != widget.filePath) {
       _finishVerticalPan(false, false);
@@ -604,16 +621,16 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
       _snapZoomTimer = Timer(const Duration(milliseconds: 200), resetZoom);
 
     if (!_freePaper && containerBounds.hasBoundedWidth) {
-      if (scale < 1) {
+      if (widget.pageFitWidth case final fitWidth? when fitWidth > containerBounds.maxWidth && _pageCount > 0) {
+        final bounds = _panBoundsForPage(_visiblePageAt(widget._transformationController.value),
+            scale, containerBounds.biggest);
+        adjustmentX = clampDouble(translation.x, bounds.left, bounds.right) - translation.x;
+      } else if (scale < 1) {
         final center = containerBounds.maxWidth * (1 - scale) / 2;
         adjustmentX = center - translation.x;
       } else {
         final minX = containerBounds.maxWidth * (1 - scale);
-        if (translation.x > 0) {
-          adjustmentX = -translation.x;
-        } else if (translation.x < minX) {
-          adjustmentX = minX - translation.x;
-        }
+        adjustmentX = clampDouble(translation.x, minX, 0) - translation.x;
       }
     }
     if (!_customPan && scale >= 1 && translation.y > 0) {
@@ -645,7 +662,9 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     final controller = widget._transformationController;
     final before = controller.value;
     final previousScale = before.approxScale;
-    final fittedScale = (viewport.width / width).clamp(1.0, CanvasGestureDetector.kMaxScale);
+    final baseWidth = min(width, widget.pageFitWidth ?? viewport.width);
+    final fittedScale = (viewport.width / baseWidth).clamp(
+        CanvasGestureDetector.kMinScale, CanvasGestureDetector.kMaxScale);
     final scale = (previousScale - fittedScale).abs() < .01 ? 1.0 : fittedScale;
     if ((previousScale - scale).abs() < .001) return;
     final y = before.entry(1, 3) * scale / previousScale;
@@ -757,7 +776,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     );
     if (_singlePageScroll) {
       final target = (progress * (_pageCount - 1)).round();
-      if (target != visiblePageIndex) _jumpToPage(target);
+      if (target != visiblePageIndex) jumpToPage(target);
     } else {
       final controller = widget._transformationController;
       final matrix = controller.value;
@@ -789,7 +808,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
       _ => null,
     };
     if (target != null) {
-      _jumpToPage(min(max(target, 0), _pageCount - 1));
+      jumpToPage(min(max(target, 0), _pageCount - 1));
       return .handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.escape && _scrubbing) {
@@ -815,8 +834,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
         final matrix = widget._transformationController.value;
         final index = _visiblePageAt(matrix);
         final flipped = stows.editorFlipPageNumber.value;
-        final previous = index > 0 ? () => _jumpToPage(index - 1) : null;
-        final next = index < _pageCount - 1 ? () => _jumpToPage(index + 1) : null;
+        final previous = index > 0 ? () => jumpToPage(index - 1) : null;
+        final next = index < _pageCount - 1 ? () => jumpToPage(index + 1) : null;
         return Positioned(
           left: 0,
           right: 0,
@@ -949,11 +968,12 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
     return LayoutBuilder(
       builder: (context, bounds) {
         containerBounds = bounds;
+        final fitWidth = widget.pageFitWidth ?? bounds.maxWidth;
         final offsets = <double>[0];
         for (final page in widget.pages) {
           offsets.add(
             offsets.last +
-                _fittedPageHeight(page.size, bounds.maxWidth) +
+                _fittedPageHeight(page.size, fitWidth) +
                 Editor.gapBetweenPages,
           );
         }
@@ -969,14 +989,18 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
               onPointerDown: _listenerPointerEvent,
               onPointerMove: _listenerPointerEvent,
               onPointerUp: _listenerPointerUpEvent,
-              onPointerCancel: _listenerPointerUpEvent,
+              onPointerCancel: (event) {
+                widget.onDrawCancel?.call();
+                _listenerPointerUpEvent(event);
+              },
               onPointerHover: _listenerPointerHoverEvent,
               child: InteractiveCanvasViewer.builder(
                 minScale: zoomLockedValue ?? CanvasGestureDetector.kMinScale,
                 maxScale: zoomLockedValue ?? CanvasGestureDetector.kMaxScale,
                 panEnabled: !singleFingerPanLock,
                 panAxis: axisAlignedPanLock ? .aligned : .free,
-                panBounds: _pageCount > 0 && _customPan ? _panBounds : null,
+                panBounds: _pageCount > 0 && (_customPan || fitWidth > bounds.maxWidth)
+                    ? _panBounds : null,
                 onVerticalPanUpdate: reportPan ? _updateVerticalPan : null,
                 onVerticalPanEnd: reportPan ? _finishVerticalPan : null,
 
@@ -1000,6 +1024,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector> {
                     placeholderPageBuilder: widget.placeholderPageBuilder,
                     boundingBox: _axisAlignedBoundingBox(viewport),
                     containerWidth: bounds.maxWidth,
+                    fitWidth: fitWidth,
                     pageOffsets: offsets,
                     singlePageIndex: _singlePageScroll && _pageCount > 0
                         ? _singlePageAt(matrix)
@@ -1092,6 +1117,7 @@ class _PagesBuilder extends StatelessWidget {
     required this.placeholderPageBuilder,
     required this.boundingBox,
     required this.containerWidth,
+    required this.fitWidth,
     required this.pageOffsets,
     required this.singlePageIndex,
   });
@@ -1102,6 +1128,7 @@ class _PagesBuilder extends StatelessWidget {
   placeholderPageBuilder;
   final Rect boundingBox;
   final double containerWidth;
+  final double fitWidth;
   final List<double> pageOffsets;
   final int? singlePageIndex;
 
@@ -1130,9 +1157,17 @@ class _PagesBuilder extends StatelessWidget {
 
       page.isRendered = shouldRender;
       children.add(
-        shouldRender
-            ? pageBuilder(context, pageIndex)
-            : placeholderPageBuilder(context, pageIndex),
+        SizedBox(
+          height: bottomOfPage - topOfPage,
+          width: containerWidth,
+          child: OverflowBox(
+            minWidth: 0,
+            maxWidth: fitWidth,
+            child: shouldRender
+                ? pageBuilder(context, pageIndex)
+                : placeholderPageBuilder(context, pageIndex),
+          ),
+        ),
       );
 
       children.add(const SizedBox.square(dimension: Editor.gapBetweenPages));

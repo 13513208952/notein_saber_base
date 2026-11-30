@@ -88,6 +88,9 @@ class EditorHistory {
     _isRedoPossible = false;
   }
 
+  Historic? get currentState => _past.lastOrNull;
+
+  void markStateAsSaved(Historic? state) => _lastSaved = state;
   /// Marks the last change as saved to disk.
   /// This does not modify the history stacks, but allows us to know
   /// whether the current state is saved or not.
@@ -114,8 +117,8 @@ class EditorHistory {
       'No accidental stroke, found ${_past.last}',
     );
     assert(
-      (_past.last as HistoricAdd).strokes.length == 1,
-      'Accidental strokes should be single-stroke',
+      (_past.last as HistoricAdd).strokes.isNotEmpty,
+      'Accidental ink should contain at least one stroke fragment',
     );
     assert(
       (_past.last as HistoricAdd).images.isEmpty,

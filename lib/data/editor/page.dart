@@ -188,20 +188,26 @@ class EditorPage extends ChangeNotifier implements HasSize {
     );
   }
 
-  Map<String, dynamic> toJson(OrderedAssetCache assets) => {
+  Map<String, dynamic> toJson(OrderedAssetCache assets, {int? pageIndexOverride}) => {
     'w': size.width,
     'h': size.height,
     if (strokes.isNotEmpty)
-      's': strokes.map((stroke) => stroke.toJson()).toList(),
+      's': [for (final stroke in strokes) _exportIndex(stroke.toJson(), pageIndexOverride)],
     if (images.isNotEmpty)
-      'i': images.map((image) => image.toJson(assets)).toList(),
+      'i': [for (final image in images) _exportIndex(image.toJson(assets), pageIndexOverride)],
     if (!quill.controller.document.isEmpty())
       'q': quill.controller.document.toDelta().toJson(),
-    if (backgroundImage != null) 'b': backgroundImage?.toJson(assets),
+    if (backgroundImage case final background?)
+      'b': _exportIndex(background.toJson(assets), pageIndexOverride),
     if (tag != null) 'tag': tag,
     if (comment != null) 'comment': comment,
     if (outlineTitle != null) 'outlineTitle': outlineTitle,
   };
+
+  static Map<String, dynamic> _exportIndex(Map<String, dynamic> json, int? pageIndex) {
+    if (pageIndex != null && json.containsKey('i')) json['i'] = pageIndex;
+    return json;
+  }
 
   static List<Stroke> parseStrokesJson(
     List<dynamic>? strokes, {

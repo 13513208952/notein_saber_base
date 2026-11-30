@@ -19,6 +19,7 @@ import 'package:saber/pages/home/home.dart';
 import 'package:saber/pages/user/login.dart';
 import 'package:yaru/yaru.dart';
 
+import 'utils/test_editor.dart';
 import 'utils/test_mock_channel_handlers.dart';
 import 'utils/test_user.dart';
 
@@ -204,7 +205,7 @@ void _screenshot({
         await tester.pump();
 
         for (final editorState in tester.stateList<EditorState>(
-          find.byType(Editor),
+          findEditorPanes(),
         )) {
           // Wait for the editor to load
           while (editorState.coreInfo.isEmpty) {

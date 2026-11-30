@@ -10,6 +10,7 @@ import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/editor/editor.dart';
 import 'package:sbn/tool_id.dart';
 
+import 'utils/test_editor.dart';
 import 'utils/test_mock_channel_handlers.dart';
 
 void main() {
@@ -49,7 +50,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final editor = tester.state<EditorState>(find.byType(Editor));
+      final editor = tester.state<EditorState>(findEditorPanes());
       final fingerDrawing = stows.editorFingerDrawing.value;
       addTearDown(() => stows.editorFingerDrawing.value = fingerDrawing);
       await tester.tap(find.byTooltip('Writing input'));
@@ -161,7 +162,14 @@ void main() {
       expect((editor.currentTool as Pen).options.size, closeTo(35, .01));
       await tester.tap(find.text('0.70'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byType(Slider));
+      final widthSlider = find.byType(Slider);
+      final track = tester.getRect(widthSlider);
+      final widthDrag = await tester.startGesture(track.center);
+      await widthDrag.moveBy(const Offset(42, 0));
+      await tester.pump();
+      expect(tester.widget<Slider>(widthSlider).value, greaterThan(.7));
+      expect(stows.highlighterWidthPresets.value[1], .7);
+      await widthDrag.up();
       await tester.pumpAndSettle();
       final edited = stows.highlighterWidthPresets.value[1];
       expect(edited, isNot(.7));
@@ -171,7 +179,29 @@ void main() {
       expect((editor.currentTool as Pen).options.size, 25);
       await tester.tap(find.text(edited.toStringAsFixed(2)));
       await tester.pumpAndSettle();
-      expect((editor.currentTool as Pen).options.size, closeTo(edited * 50, .01));
+      expect(
+        (editor.currentTool as Pen).options.size,
+        closeTo(edited * 50, .01),
+      );
+      await tester.tap(find.byTooltip('Color depth'));
+      await tester.pumpAndSettle();
+      final pen = editor.currentTool as Pen;
+      final previousColor = pen.color;
+      final colorSlider = find.byType(Slider);
+      final colorTrack = tester.getRect(colorSlider);
+      final colorDrag = await tester.startGesture(colorTrack.center);
+      await colorDrag.moveBy(const Offset(-36, 0));
+      await tester.pump();
+      final liveDepth = tester.widget<Slider>(colorSlider).value;
+      expect(liveDepth, inExclusiveRange(0, .5));
+      expect(pen.color, previousColor);
+      await colorDrag.up();
+      await tester.pumpAndSettle();
+      expect(
+        1 - HSLColor.fromColor(pen.color).lightness,
+        closeTo(liveDepth, .01),
+      );
+      expect(pen.color.a, previousColor.a);
       editor.cancelAutosaveAndMarkSaved();
       await tester.pumpWidget(const SizedBox.shrink());
     },

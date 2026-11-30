@@ -6,6 +6,7 @@ import 'package:saber/data/flavor_config.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/editor/editor.dart';
 
+import 'utils/test_editor.dart';
 import 'utils/test_mock_channel_handlers.dart';
 
 void main() {
@@ -26,8 +27,9 @@ void main() {
         ),
       ),
     );
+    await tester.pump();
 
-    final editorState = tester.state<EditorState>(find.byType(Editor));
+    final editorState = tester.state<EditorState>(findEditorPanes());
     expect(
       editorState.coreInfo.readOnly,
       isFalse,

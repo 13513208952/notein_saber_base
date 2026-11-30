@@ -58,6 +58,36 @@ class Stroke {
     _highQualityPath = _highQualityPath?.shift(offset);
   }
 
+  /// Re-expresses a detached copy in another page's coordinate system.
+  Stroke mappedTo(HasSize target, int index, {required double scale, required Offset offset}) {
+    final stroke = copy()
+      ..page = target
+      ..pageIndex = index;
+    stroke.options.size *= scale;
+    final start = stroke.options.start;
+    final end = stroke.options.end;
+    if (start.customTaper case final taper?) {
+      stroke.options.start = start.copyWith(customTaper: taper * scale);
+    }
+    if (end.customTaper case final taper?) {
+      stroke.options.end = end.copyWith(customTaper: taper * scale);
+    }
+    switch (stroke) {
+      case CircleStroke():
+        stroke.center = stroke.center * scale + offset;
+        stroke.radius *= scale;
+      case RectangleStroke():
+        stroke.rect = (stroke.rect.topLeft * scale + offset) & (stroke.rect.size * scale);
+      default:
+        final points = stroke.points;
+        for (var i = 0; i < points.length; i++) {
+          final point = points[i];
+          points[i] = PointVector(point.dx * scale + offset.dx, point.dy * scale + offset.dy, point.pressure);
+        }
+    }
+    return stroke;
+  }
+
   void markPolygonNeedsUpdating() {
     _lowQualityPolygon = null;
     _highQualityPolygon = null;

@@ -6,6 +6,7 @@ import 'package:saber/data/flavor_config.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/pages/editor/editor.dart';
 
+import 'utils/test_editor.dart';
 import 'utils/test_mock_channel_handlers.dart';
 
 void main() {
@@ -59,7 +60,7 @@ void main() {
 extension on WidgetTester {
   Future<EditorState> _pumpEditor() async {
     await pumpWidget(MaterialApp(home: Editor(path: '/stylus-test')));
-    return state<EditorState>(find.byType(Editor));
+    return state<EditorState>(findEditorPanes());
   }
 
   /// Similar to [timedDragFrom] but with support for [PointerDeviceKind].

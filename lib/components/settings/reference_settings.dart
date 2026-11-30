@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:path_to_regexp/path_to_regexp.dart';
 import 'package:saber/data/locales.dart';
@@ -39,10 +40,6 @@ Future<void> showReferenceSettings(BuildContext context) async {
       'subpage': HomePage.settingsSubpage,
     }));
   }
-}
-
-Future<void> showReferenceToolbarSettings(BuildContext context) async {
-  await _showSettingsDialog<void>(context, const _ReferenceToolbarSettings());
 }
 
 Future<T?> _showSettingsDialog<T>(BuildContext context, Widget child) {
@@ -536,14 +533,12 @@ const _toolbarItems = {
   'image': (Icons.add_photo_alternate_outlined, 'Image', '图片', '圖片'),
   'comment': (Icons.chat_bubble_outline, 'Page note', '页面备注', '頁面備註'),
   'fullscreen': (Icons.open_in_full, 'Fit page width', '适应页面宽度', '適應頁面寬度'),
+  'split': (Icons.vertical_split_outlined, 'Split view', '分屏', '分割畫面'),
   'addPage': (Icons.note_add_outlined, 'Add page', '新增页面', '新增頁面'),
   'paper': (Icons.description_outlined, 'Change template', '更换模板', '更換範本'),
   'overview': (Icons.view_sidebar_outlined, 'Page overview', '页面概览', '頁面總覽'),
+  'settings': (Icons.settings_outlined, 'Settings', '设置', '設定'),
 };
-
-final referenceToolbarActions = Map<String, String>.unmodifiable({
-  for (final entry in _toolbarItems.entries) entry.key: entry.value.$2,
-});
 
 List<String> get referenceToolbarActionOrder => {
   ...stows.editorActionOrder.value.split(',').where(_toolbarItems.containsKey),
@@ -555,49 +550,53 @@ Set<String> get referenceHiddenToolbarActions => stows.editorHiddenActions.value
     .where(_toolbarItems.containsKey)
     .toSet();
 
-class _ReferenceToolbarSettings extends StatelessWidget {
-  const _ReferenceToolbarSettings();
+class ReferenceToolbarOptions extends StatelessWidget {
+  const ReferenceToolbarOptions({super.key});
+
+  static const _fixed = ['grid', 'undo', 'documents', 'hand', 'overview'];
 
   static final _preferences = Listenable.merge([
     stows.editorActionOrder,
     stows.editorHiddenActions,
   ]);
 
-  void _moveBy(String id, int offset) {
-    final order = referenceToolbarActionOrder;
-    final from = order.indexOf(id);
-    if (from >= 0) _move(order, from, from + offset);
-  }
   void _move(List<String> order, int from, int to) {
-    if (to == from || to < 0 || to >= order.length) return;
+    if (from < _fixed.length || to < _fixed.length || to == from || to >= order.length) return;
     final id = order.removeAt(from);
     order.insert(to, id);
     stows.editorActionOrder.value = order.join(',');
   }
 
+  static List<String> _settingsOrder() => [
+    ..._fixed,
+    ...referenceToolbarActionOrder.where((id) => !_fixed.contains(id) && id != 'redo'),
+  ];
   @override
-  Widget build(BuildContext context) => _SettingsSheet(
-    title: _label(context, 'Toolbar settings', '工具栏设置', '工具列設定'),
-    body: ListenableBuilder(
+  Widget build(BuildContext context) => ListenableBuilder(
       listenable: _preferences,
       builder: (context, _) {
-        final order = referenceToolbarActionOrder;
+        final order = _settingsOrder();
         final hidden = referenceHiddenToolbarActions;
         return ReorderableListView.builder(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.only(bottom: 6),
+          shrinkWrap: true,
           buildDefaultDragHandles: false,
           itemCount: order.length,
           onReorder: (from, to) => _move(order, from, from < to ? to - 1 : to),
           itemBuilder: (context, index) {
             final id = order[index];
-            final (icon, english, simplified, traditional) = _toolbarItems[id]!;
-            final isHidden = hidden.contains(id);
+            final (icon, english, simplified, traditional) = id == 'undo'
+                ? (Icons.undo, 'Undo / redo', '撤销/重做', '復原/重做')
+                : _toolbarItems[id]!;
+            final ids = id == 'undo' ? const ['undo', 'redo'] : [id];
+            final isHidden = ids.every(hidden.contains);
             final title = _label(context, english, simplified, traditional);
-            final moveUp = _label(context, 'Move up', '上移', '上移');
-            final moveDown = _label(context, 'Move down', '下移', '下移');
             return ListTile(
               key: ValueKey(id),
-              leading: Icon(icon),
+              minTileHeight: 44,
+              horizontalTitleGap: 10,
+              contentPadding: const EdgeInsetsDirectional.fromSTEB(18, 0, 8, 0),
+              leading: Icon(icon, size: 19),
               title: Text(title),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -612,42 +611,38 @@ class _ReferenceToolbarSettings extends StatelessWidget {
                           : Icons.visibility_outlined,
                     ),
                     onPressed: () {
-                      final hidden = referenceHiddenToolbarActions;
-                      if (!hidden.remove(id)) hidden.add(id);
-                      stows.editorHiddenActions.value = hidden.join(',');
+                      final updated = referenceHiddenToolbarActions;
+                      if (isHidden) {
+                        updated.removeAll(ids);
+                      } else {
+                        updated.addAll(ids);
+                      }
+                      stows.editorHiddenActions.value = updated.join(',');
                     },
                   ),
-                  ReorderableDragStartListener(
-                    index: index,
-                    child: PopupMenuButton<int>(
-                      tooltip: _label(
-                        context,
-                        'Reorder $title',
-                        '调整$title顺序',
-                        '調整$title順序',
+                  if (index >= _fixed.length)
+                    CallbackShortcuts(
+                      bindings: {
+                        const SingleActivator(LogicalKeyboardKey.arrowUp): () => _move(_settingsOrder(), index, index - 1),
+                        const SingleActivator(LogicalKeyboardKey.arrowDown): () => _move(_settingsOrder(), index, index + 1),
+                      },
+                      child: Focus(
+                        child: Tooltip(
+                          message: _label(context, 'Reorder $title', '调整$title顺序', '調整$title順序'),
+                          child: ReorderableDragStartListener(
+                            index: index,
+                            child: const SizedBox.square(dimension: 40, child: Icon(Icons.drag_handle, size: 18)),
+                          ),
+                        ),
                       ),
-                      icon: const Icon(Icons.drag_handle),
-                      onSelected: (offset) => _moveBy(id, offset),
-                      itemBuilder: (context) => [
-                        PopupMenuItem(
-                          value: -1,
-                          enabled: index > 0,
-                          child: Text(moveUp),
-                        ),
-                        PopupMenuItem(
-                          value: 1,
-                          enabled: index < order.length - 1,
-                          child: Text(moveDown),
-                        ),
-                      ],
-                    ),
-                  ),
+                    )
+                  else
+                    const SizedBox(width: 40),
                 ],
               ),
             );
           },
         );
       },
-    ),
   );
 }

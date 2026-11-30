@@ -28,6 +28,7 @@ class InnerCanvas extends StatefulWidget {
     this.previewQuill,
     required this.currentStroke,
     required this.currentSelection,
+    this.hiddenSelection,
     this.setAsBackground,
     this.onRenderObjectChange,
     required this.currentToolIsSelect,
@@ -44,6 +45,7 @@ class InnerCanvas extends StatefulWidget {
   final QuillStruct? previewQuill;
   final Stroke? currentStroke;
   final SelectResult? currentSelection;
+  final SelectResult? hiddenSelection;
   final void Function(EditorImage image)? setAsBackground;
   final ValueChanged<RenderObject>? onRenderObjectChange;
 
@@ -80,6 +82,10 @@ class _InnerCanvasState extends State<InnerCanvas> {
     }
 
     final page = widget.coreInfo.pages[widget.pageIndex];
+    final hidden = widget.hiddenSelection;
+    final strokes = hidden == null || hidden.strokes.isEmpty
+        ? page.strokes
+        : [for (final stroke in page.strokes) if (!hidden.strokes.contains(stroke)) stroke];
     final backgroundImage = page.backgroundImage;
     // Imported PDFs have a single bitmap backdrop, not separate glyphs.
     // Blend into its paper without obscuring dark (or inverted light) text.
@@ -142,7 +148,7 @@ class _InnerCanvasState extends State<InnerCanvas> {
         foregroundPainter: CanvasPainter(
           repaint: widget.redrawPageListenable,
           invert: invert,
-          strokes: page.strokes,
+          strokes: strokes,
           currentStroke: widget.currentStroke,
           currentSelection: widget.currentSelection,
           primaryColor: primaryColor,
@@ -180,7 +186,7 @@ class _InnerCanvasState extends State<InnerCanvas> {
                           widget.currentStroke?.toolId == .highlighter,
                       painter: CanvasHighlightsPainter(
                         repaint: widget.redrawPageListenable,
-                        strokes: page.strokes,
+                        strokes: strokes,
                         currentStroke: widget.currentStroke,
                         currentSelection: widget.currentSelection,
                         primaryColor: primaryColor,
@@ -201,20 +207,17 @@ class _InnerCanvasState extends State<InnerCanvas> {
                     child: quillEditor,
                   ),
                 ),
-                for (int i = 0; i < page.images.length; i++)
-                  CanvasImage(
-                    filePath: widget.coreInfo.filePath,
-                    image: page.images[i],
-                    pageSize: Size(widget.width, widget.height),
-                    setAsBackground: widget.setAsBackground,
-                    readOnly:
-                        widget.coreInfo.readOnly || !widget.currentToolIsSelect,
-                    selected:
-                        widget.currentSelection?.images.contains(
-                          page.images[i],
-                        ) ??
-                        false,
-                  ),
+                for (final image in page.images)
+                  if (!(hidden?.images.contains(image) ?? false))
+                    CanvasImage(
+                      filePath: widget.coreInfo.filePath,
+                      image: image,
+                      pageSize: Size(widget.width, widget.height),
+                      setAsBackground: widget.setAsBackground,
+                      readOnly: widget.coreInfo.readOnly || !widget.currentToolIsSelect ||
+                          (widget.currentSelection?.images.contains(image) ?? false),
+                      selected: widget.currentSelection?.images.contains(image) ?? false,
+                    ),
               ],
             ),
           ),

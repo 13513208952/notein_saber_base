@@ -27,7 +27,7 @@ class const Whiteboard({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Editor(
-      key: _whiteboardKey,
+      paneKey: _whiteboardKey,
       path: filePath,
       customTitle: t.home.titles.whiteboard,
     );

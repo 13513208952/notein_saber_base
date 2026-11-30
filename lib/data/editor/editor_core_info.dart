@@ -469,7 +469,7 @@ class EditorCoreInfo {
 
   /// Returns the json map and a list of assets.
   /// Assets are stored in separate files.
-  (Map<String, dynamic> json, OrderedAssetCache) toJson() {
+  (Map<String, dynamic> json, OrderedAssetCache) toJson({int? onlyPageIndex}) {
     /// This will be populated in various [toJson] methods.
     final OrderedAssetCache assets = OrderedAssetCache();
 
@@ -480,8 +480,10 @@ class EditorCoreInfo {
       'p': backgroundPattern.name,
       'l': lineHeight,
       'lt': lineThickness,
-      'z': pages.map((EditorPage page) => page.toJson(assets)).toList(),
-      'c': initialPageIndex,
+      'z': onlyPageIndex == null
+          ? pages.map((page) => page.toJson(assets)).toList()
+          : [pages[onlyPageIndex].toJson(assets, pageIndexOverride: 0)],
+      'c': onlyPageIndex == null ? initialPageIndex : 0,
       if (createdAt != null) 'createdAt': createdAt!.toUtc().toIso8601String(),
       if (tag != null) 'tag': tag,
     };
@@ -498,8 +500,19 @@ class EditorCoreInfo {
   ///
   /// If [currentPageIndex] isn't null,
   /// [initialPageIndex] will be updated to it before saving.
-  Future<List<int>> saveToSba({required int? currentPageIndex}) async {
-    final (bson, assets) = saveToBinary(currentPageIndex: currentPageIndex);
+  Future<List<int>> saveToSba({
+    required int? currentPageIndex,
+    int? onlyPageIndex,
+  }) async {
+    final Uint8List bson;
+    final OrderedAssetCache assets;
+    if (onlyPageIndex == null) {
+      (bson, assets) = saveToBinary(currentPageIndex: currentPageIndex);
+    } else {
+      final (json, pageAssets) = toJson(onlyPageIndex: onlyPageIndex);
+      bson = BsonCodec.serialize(json).byteList;
+      assets = pageAssets;
+    }
     const filePath = 'main${Editor.extension}';
 
     final archive = Archive();

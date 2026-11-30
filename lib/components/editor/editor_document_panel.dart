@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:material_ui/material_ui.dart';
@@ -14,7 +15,11 @@ class EditorDocumentOverlay extends StatefulWidget {
   const EditorDocumentOverlay({
     super.key,
     required this.open,
-    required this.currentPath,
+    required this.activePaths,
+    required this.choosingSecond,
+    required this.canvasWidth,
+    required this.splitFraction,
+    this.onSplitDocument,
     required this.onClose,
     required this.onOpenDocument,
     required this.onCreateStandard,
@@ -23,7 +28,11 @@ class EditorDocumentOverlay extends StatefulWidget {
 
   final bool open;
   // FileManager's document paths omit the Saber extension.
-  final String currentPath;
+  final Set<String> activePaths;
+  final bool choosingSecond;
+  final double canvasWidth;
+  final double splitFraction;
+  final void Function(String path, AxisDirection side)? onSplitDocument;
   final VoidCallback onClose;
   final ValueChanged<String> onOpenDocument;
   final VoidCallback onCreateStandard;
@@ -44,6 +53,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
   _DocumentSort _sort = .createdNewest;
   late final StreamSubscription<FileOperation> _fileChanges;
   Timer? _refreshTimer;
+  bool _showSplitTargets = false;
 
   @override
   void initState() {
@@ -55,13 +65,14 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
   @override
   void didUpdateWidget(EditorDocumentOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.currentPath != widget.currentPath && widget.open) {
+    if (widget.open && !setEquals(oldWidget.activePaths, widget.activePaths)) {
       _documents = _loadDocuments();
     }
     if (oldWidget.open == widget.open) return;
     if (widget.open) {
       _show();
     } else {
+      _showSplitTargets = false;
       _focus.unfocus();
       _search.clear();
       _refreshTimer?.cancel();
@@ -98,10 +109,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
   Future<List<ReferenceDocument>> _loadDocuments() async {
     await ReferenceNoteStorage.ready();
     final paths = (await FileManager.getAllFiles()).toSet();
-    final currentPath = widget.currentPath;
-    if (currentPath.isNotEmpty && !Editor.isReservedPath(currentPath)) {
-      paths.add(currentPath);
-    }
+    paths.addAll(widget.activePaths.where((path) => path.isNotEmpty && !Editor.isReservedPath(path)));
     _documentsByPath.removeWhere((path, _) => !paths.contains(path));
     final result = <ReferenceDocument>[];
     final pending = <Future<ReferenceDocument>>[];
@@ -168,7 +176,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                   fit: StackFit.expand,
                   children: [
                     AnimatedOpacity(
-                      opacity: widget.open ? 1 : 0,
+                      opacity: widget.open && !_showSplitTargets ? 1 : 0,
                       duration: fadeDuration,
                       child: ModalBarrier(
                         color: const Color(0x99000000),
@@ -177,12 +185,26 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                         semanticsLabel: dismissLabel,
                       ),
                     ),
+                    if (widget.onSplitDocument != null)
+                      Positioned(
+                        top: 0,
+                        bottom: 0,
+                        left: 0,
+                        width: widget.canvasWidth,
+                        child: Row(children: [
+                          SizedBox(
+                            width: widget.canvasWidth * widget.splitFraction,
+                            child: _splitTarget(AxisDirection.left, fadeDuration),
+                          ),
+                          Expanded(child: _splitTarget(AxisDirection.right, fadeDuration)),
+                        ]),
+                      ),
                     Align(
                       alignment: Alignment.centerLeft,
                       child: AnimatedSlide(
                         duration: slideDuration,
                         curve: editorPanelMotionCurve,
-                        offset: widget.open ? Offset.zero : const Offset(-1, 0),
+                        offset: widget.open && !_showSplitTargets ? Offset.zero : const Offset(-1, 0),
                         child: SizedBox(
                           width: editorPanelWidth(constraints.maxWidth),
                           height: double.infinity,
@@ -213,6 +235,70 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
     );
   }
 
+  Widget _splitTarget(AxisDirection side, Duration duration) => DragTarget<String>(
+    onWillAcceptWithDetails: (details) {
+      if (!widget.open || widget.activePaths.contains(details.data)) return false;
+      if (!_showSplitTargets) setState(() => _showSplitTargets = true);
+      return true;
+    },
+    onAcceptWithDetails: (details) => widget.onSplitDocument?.call(details.data, side),
+    builder: (context, candidates, _) {
+      final selected = _showSplitTargets && candidates.isNotEmpty;
+      return IgnorePointer(
+        child: AnimatedContainer(
+          duration: duration,
+          height: double.infinity,
+          decoration: BoxDecoration(
+            color: selected
+                ? const Color(0x880782fa)
+                : _showSplitTargets ? const Color(0x99181818) : Colors.transparent,
+            border: Border.all(
+              color: selected ? const Color(0xff0782fa) : Colors.transparent,
+              width: 2,
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  Widget _dragSource(ReferenceDocument document, Widget child) {
+    if (widget.onSplitDocument == null || widget.activePaths.contains(document.path)) return child;
+    return LongPressDraggable<String>(
+      data: document.path,
+      maxSimultaneousDrags: 1,
+      rootOverlay: true,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      feedback: Opacity(
+        opacity: .86,
+        child: SizedBox(width: 92, height: 130, child: _documentPreview(document)),
+      ),
+      onDragEnd: (_) {
+        if (_showSplitTargets) setState(() => _showSplitTargets = false);
+      },
+      child: child,
+    );
+  }
+
+  Widget _documentPreview(ReferenceDocument document) {
+    final preview = document.preview;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: document.cover ?? document.color ?? const Color(0xfffcfcfc),
+        borderRadius: BorderRadius.circular(2),
+        boxShadow: const [BoxShadow(color: Color(0x44000000), blurRadius: 4)],
+      ),
+      child: preview == null ? null : ClipRRect(
+        borderRadius: BorderRadius.circular(2),
+        child: Image.file(
+          preview, alignment: Alignment.topCenter, fit: BoxFit.contain,
+          cacheWidth: 240, excludeFromSemantics: true,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPanel(BuildContext context, String dismissLabel) {
     final accent = context.editorPanelAccent;
     return Material(
@@ -230,7 +316,9 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      context.panelText('Documents', '文档列表'),
+                      widget.choosingSecond
+                          ? context.panelText('Choose a second note', '选择分屏笔记')
+                          : context.panelText('Documents', '文档列表'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
@@ -338,8 +426,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
   );
 
   Widget _buildDocument(BuildContext context, ReferenceDocument document) {
-    final active = document.path == widget.currentPath;
-    final preview = document.preview;
+    final active = widget.activePaths.contains(document.path);
     final date = document.created;
     final pages = document.pages;
     return Ink(
@@ -349,8 +436,8 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
         children: [
           Semantics(
             selected: active,
-            child: InkWell(
-              onTap: active ? widget.onClose : () => widget.onOpenDocument(document.path),
+            child: _dragSource(document, InkWell(
+              onTap: active && widget.choosingSecond ? null : () => widget.onOpenDocument(document.path),
               child: SizedBox(
                 width: double.infinity,
                 child: Padding(
@@ -360,26 +447,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                       SizedBox(
                         width: 92,
                         height: 130,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: document.cover ?? document.color ?? const Color(0xfffcfcfc),
-                            borderRadius: BorderRadius.circular(2),
-                            boxShadow: const [BoxShadow(color: Color(0x44000000), blurRadius: 4)],
-                          ),
-                          child: preview == null
-                              ? null
-                              : ClipRRect(
-                                  borderRadius: BorderRadius.circular(2),
-                                  child: Image.file(
-                                    preview,
-                                    alignment: Alignment.topCenter,
-                                    fit: BoxFit.contain,
-                                    cacheWidth: 240,
-                                    excludeFromSemantics: true,
-                                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                                  ),
-                                ),
-                        ),
+                        child: _documentPreview(document),
                       ),
                       const SizedBox(height: 10),
                       Text(
@@ -407,7 +475,7 @@ class _EditorDocumentOverlayState extends State<EditorDocumentOverlay> {
                   ),
                 ),
               ),
-            ),
+            )),
           ),
           if (document.modified != null) PositionedDirectional(
             end: 0,

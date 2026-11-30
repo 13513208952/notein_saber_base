@@ -237,6 +237,7 @@ class FileManager {
     String filePath,
     List<int> toWrite, {
     bool awaitWrite = false,
+    bool atomic = false,
     bool alsoUpload = true,
     DateTime? lastModified,
   }) async {
@@ -247,19 +248,25 @@ class FileManager {
 
     final file = getFile(filePath);
     await _createFileDirectory(filePath);
-    Future writeFuture = Future.wait([
-      file.writeAsBytes(toWrite).then((file) async {
+    final writeFuture = () async {
+      if (atomic) {
+        final pending = File('${file.path}.writing');
+        await pending.writeAsBytes(toWrite, flush: true);
+        if (lastModified != null) await pending.setLastModified(lastModified);
+        await pending.rename(file.path);
+      } else {
+        await file.writeAsBytes(toWrite);
         if (lastModified != null) await file.setLastModified(lastModified);
-      }),
+      }
       // if we're using a new format, also delete the old file
-      if (filePath.endsWith(Editor.extension))
-        getFile(
-          '${filePath.substring(0, filePath.length - Editor.extension.length)}'
-          '${Editor.extensionOldJson}',
-        ).delete()
-        // ignore if the file doesn't exist
-        .catchError((_) => File(''), test: (e) => e is PathNotFoundException),
-    ]);
+      if (filePath.endsWith(Editor.extension)) {
+        try {
+          await getFile('${filePath.substring(0, filePath.length - Editor.extension.length)}${Editor.extensionOldJson}').delete();
+        } on PathNotFoundException {
+          // The old format file need not exist.
+        }
+      }
+    }();
 
     void afterWrite() {
       broadcastFileWrite(FileOperationType.write, filePath);
@@ -272,8 +279,8 @@ class FileManager {
       }
     }
 
-    writeFuture = writeFuture.then((_) => afterWrite());
-    if (awaitWrite) await writeFuture;
+    final notified = writeFuture.then((_) => afterWrite());
+    if (awaitWrite) await notified;
   }
 
   static Future<void> createFolder(String folderPath) async {

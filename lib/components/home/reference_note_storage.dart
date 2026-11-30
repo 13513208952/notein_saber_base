@@ -164,6 +164,34 @@ class ReferenceNoteStorage {
     _persist();
   }
 
+  static ({Color paper, CanvasBackgroundPattern pattern, bool landscape, Color? cover})?
+  get lastTemplate {
+    final value = _table('templateDefaults')['last'] as Map?;
+    if (value == null) return null;
+    final cover = value['cover'] as int?;
+    return (
+      paper: Color(value['paper'] as int),
+      pattern: CanvasBackgroundPattern.fromName(value['pattern'] as String),
+      landscape: value['landscape'] as bool,
+      cover: cover == null ? null : Color(cover),
+    );
+  }
+
+  static void rememberTemplate({
+    required Color paper,
+    required CanvasBackgroundPattern pattern,
+    required bool landscape,
+    required Color? cover,
+  }) {
+    _table('templateDefaults')['last'] = {
+      'paper': paper.toARGB32(),
+      'pattern': pattern.name,
+      'landscape': landscape,
+      'cover': cover?.toARGB32(),
+    };
+    _persist();
+  }
+
   static void _update(String path, String field, Object? value) {
     final table = _table('notes');
     final record = Map<String, dynamic>.of(note(path));

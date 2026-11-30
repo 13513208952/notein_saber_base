@@ -1,6 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/widgets.dart';
 import 'package:saber/data/tools/pen.dart';
 import 'package:saber/pages/editor/editor.dart';
+
+Finder findEditorPanes() => find.byElementPredicate(
+  (element) => element is StatefulElement && element.state is EditorState,
+  description: 'note canvas',
+);
 
 extension TestEditor on EditorState {
   /// Does the bare minimum to get a stroke in the editor.

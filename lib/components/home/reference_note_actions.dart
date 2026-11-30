@@ -215,7 +215,8 @@ class ReferenceNoteActions {
           ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(dialogContext, _ExportType.saber),
-            child: const ListTile(leading: Icon(Icons.description_outlined), title: Text('Saber (.sba)')),
+            child: ListTile(leading: const Icon(Icons.description_outlined),
+              title: Text(homeLabel(context, 'Native format', '原生格式'))),
           ),
         ],
       ),

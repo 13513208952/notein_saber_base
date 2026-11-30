@@ -11,12 +11,13 @@ import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/routes.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/editor/editor.dart';
+import 'package:saber/data/editor/document_import.dart';
 import 'package:sbn/canvas_background_pattern.dart';
 
 const _blue = Color(0xff0785f4);
 const _cream = Color(0xffffe8b8);
 
-enum _CreateAction { standard, folder, pdf, saber }
+enum _CreateAction { standard, folder, pdf, ppt, doc, excel, epub, photo, saber }
 
 enum _TemplateFace { cover, paper }
 
@@ -25,11 +26,28 @@ Future<String?> createStandardReferenceNote(BuildContext context, String folder)
   await ReferenceNoteStorage.ready();
   final defaultPath = await FileManager.newFilePath(folder == '/' ? '/' : '$folder/');
   if (!context.mounted) return null;
+  final last = ReferenceNoteStorage.lastTemplate;
   final draft = await Navigator.of(context).push<_NoteDraft>(MaterialPageRoute(
-    builder: (_) => Theme(data: theme, child: _TemplatePage(defaultTitle: p.posix.basename(defaultPath))),
+    builder: (_) => Theme(
+      data: theme,
+      child: _TemplatePage(
+        defaultTitle: p.posix.basename(defaultPath),
+        initial: _NoteDraft(
+          title: '', color: last?.paper ?? _cream,
+          pattern: last?.pattern ?? .none, landscape: last?.landscape ?? false,
+          cover: last?.cover,
+        ),
+      ),
+    ),
     fullscreenDialog: true,
   ));
-  return draft == null ? null : _createNote(folder, draft);
+  if (draft == null) return null;
+  final path = await _createNote(folder, draft);
+  ReferenceNoteStorage.rememberTemplate(
+    paper: draft.color, pattern: draft.pattern,
+    landscape: draft.landscape, cover: draft.cover,
+  );
+  return path;
 }
 
 Future<String> createQuickReferenceNote(BuildContext context, String folder) => _createNote(
@@ -93,24 +111,37 @@ class _HomeCreateButtonsState extends State<HomeCreateButtons> {
     }
   }
 
-  Future<void> _import(String folder, {required bool pdf}) async {
-    final file = await FilePicker.pickFile(
-      type: FileType.custom,
-      allowedExtensions: pdf ? ['pdf'] : ['sba', 'sbn2', 'sbn'],
+  Future<void> _import(String folder, _CreateAction action) async {
+    final extensions = switch (action) {
+      _CreateAction.pdf => ['pdf'],
+      _CreateAction.ppt => ['ppt', 'pptx'],
+      _CreateAction.doc => ['doc', 'docx'],
+      _CreateAction.excel => ['xls', 'xlsx'],
+      _CreateAction.epub => ['epub'],
+      _CreateAction.photo => ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
+      _CreateAction.saber => ['sba', 'sbn2', 'sbn'],
+      _ => throw ArgumentError.value(action),
+    };
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom, allowedExtensions: extensions,
     );
-    final source = file?.path;
-    if (source == null || !mounted) return;
+    if (files.isEmpty || !mounted) return;
+    final file = files.first;
     final prefix = folder == '/' ? '/' : '$folder/';
-    final name = p.basenameWithoutExtension(file!.name);
+    final name = p.basenameWithoutExtension(file.name);
     if (FileManager.validateFilename(name) != null || Editor.isReservedPath('$prefix$name')) {
       throw ArgumentError.value(name);
     }
-    if (pdf) {
+    if (action == _CreateAction.pdf) {
       final path = await ReferenceNoteStorage.uniquePath('$prefix$name');
-      _open(path, pdfPath: source);
+      _open(path, pdfPath: file.path!);
+    } else if (action == _CreateAction.saber) {
+      final path = await FileManager.importFile(file.path!, prefix);
+      if (path == null) throw const FormatException('Invalid native note');
+      _open(path);
     } else {
-      final path = await FileManager.importFile(source, prefix);
-      if (path == null) throw const FormatException('Invalid Saber document');
+      final path = await ReferenceNoteStorage.uniquePath('$prefix$name');
+      await importReferenceDocument(path, files, photos: action == _CreateAction.photo);
       _open(path);
     }
   }
@@ -127,18 +158,17 @@ class _HomeCreateButtonsState extends State<HomeCreateButtons> {
       constraints: const BoxConstraints.tightFor(width: 245),
       items: [
         _entry(_CreateAction.standard, Icons.description_outlined, homeLabel(context, 'Standard note', '标准笔记'), entryHeight),
-        _entry(null, Icons.dashboard_customize_outlined, homeLabel(context, 'Infinite note', '无界笔记'), entryHeight),
         _entry(_CreateAction.folder, Icons.create_new_folder_outlined, t.home.newFolder.newFolder, entryHeight),
         const PopupMenuDivider(),
         _entry(Editor.canRasterPdf ? _CreateAction.pdf : null, Icons.picture_as_pdf_outlined, homeLabel(context, 'Import PDF', '导入PDF'), entryHeight, iconColor: const Color(0xffb9835e)),
-        _entry(null, Icons.slideshow_outlined, homeLabel(context, 'Import PPT', '导入PPT'), entryHeight, iconColor: const Color(0xffdb6949)),
-        _entry(null, Icons.article_outlined, homeLabel(context, 'Import DOC', '导入Doc'), entryHeight, iconColor: const Color(0xff4384d8)),
-        _entry(null, Icons.table_chart_outlined, homeLabel(context, 'Import Excel', '导入Excel'), entryHeight, iconColor: const Color(0xff489b66)),
-        _entry(null, Icons.menu_book_outlined, homeLabel(context, 'Import EPUB', '导入EPUB'), entryHeight, iconColor: const Color(0xff8da72f)),
+        _entry(_CreateAction.ppt, Icons.slideshow_outlined, homeLabel(context, 'Import PowerPoint', '导入 PPT'), entryHeight, iconColor: const Color(0xffdb6949)),
+        _entry(_CreateAction.doc, Icons.article_outlined, homeLabel(context, 'Import Word', '导入 DOC'), entryHeight, iconColor: const Color(0xff4384d8)),
+        _entry(_CreateAction.excel, Icons.table_chart_outlined, homeLabel(context, 'Import Excel', '导入 Excel'), entryHeight, iconColor: const Color(0xff489b66)),
+        _entry(_CreateAction.epub, Icons.menu_book_outlined, homeLabel(context, 'Import EPUB', '导入 EPUB'), entryHeight, iconColor: const Color(0xff8da72f)),
         _entry(null, Icons.file_present_outlined, homeLabel(context, 'Import CAJ', '导入CAJ'), entryHeight, iconColor: const Color(0xff70a240)),
-        _entry(null, Icons.image_outlined, homeLabel(context, 'Import image', '导入图片'), entryHeight),
+        _entry(_CreateAction.photo, Icons.image_outlined, homeLabel(context, 'Import photos', '导入照片'), entryHeight),
         _entry(null, Icons.photo_camera_outlined, homeLabel(context, 'Take a photo', '拍照导入'), entryHeight),
-        _entry(_CreateAction.saber, Icons.drive_folder_upload_outlined, homeLabel(context, 'Import Saber document', '导入 Saber 文档'), entryHeight),
+        _entry(_CreateAction.saber, Icons.drive_folder_upload_outlined, homeLabel(context, 'Import native note', '导入原生格式'), entryHeight),
       ],
     );
     if (!mounted || choice == null) return;
@@ -149,10 +179,9 @@ class _HomeCreateButtonsState extends State<HomeCreateButtons> {
           if (path != null) _open(path);
         case _CreateAction.folder:
           await widget.onFolder();
-        case _CreateAction.pdf:
-          await _import(folder, pdf: true);
-        case _CreateAction.saber:
-          await _import(folder, pdf: false);
+        case _CreateAction.pdf || _CreateAction.ppt || _CreateAction.doc ||
+            _CreateAction.excel || _CreateAction.epub || _CreateAction.photo || _CreateAction.saber:
+          await _import(folder, choice);
       }
     });
   }
@@ -213,9 +242,11 @@ class _NoteDraft {
 }
 
 const _paperColors = [
-  ('White', '白色', homePaper), ('Cream', '米色', _cream),
-  ('Pink', '粉色', Color(0xfff5ced5)), ('Blue', '蓝色', Color(0xffcadbf3)),
-  ('Green', '绿色', Color(0xffd7ebd7)), ('Dark', '深色', Color(0xff292929)),
+  ('Cream', '米色', _cream),
+  ('White', '白色', homePaper),
+  ('Mist', '雾青', Color(0xffe8f0ee)),
+  ('Gray', '浅灰', Color(0xffe8e4e5)),
+  ('Dark', '深色', Color(0xff292929)),
 ];
 
 const _patternGroups = [
@@ -237,9 +268,10 @@ String _patternName(BuildContext context, CanvasBackgroundPattern pattern) => sw
 };
 
 class _TemplatePage extends StatefulWidget {
-  const _TemplatePage({required this.defaultTitle});
+  const _TemplatePage({required this.defaultTitle, required this.initial});
 
   final String defaultTitle;
+  final _NoteDraft initial;
 
   @override
   State<_TemplatePage> createState() => _TemplatePageState();
@@ -249,13 +281,13 @@ class _TemplatePageState extends State<_TemplatePage> {
   final _form = GlobalKey<FormState>();
   final _title = TextEditingController();
   final _scroll = ScrollController();
-  bool _landscape = false;
-  bool _solidCover = false;
+  late bool _landscape = widget.initial.landscape;
+  late bool _solidCover = widget.initial.cover != null;
   bool _favoritesOnly = false;
   _TemplateFace _face = _TemplateFace.paper;
-  Color _paper = _cream;
-  Color _cover = _cream;
-  CanvasBackgroundPattern _pattern = CanvasBackgroundPattern.none;
+  late Color _paper = widget.initial.color;
+  late Color _cover = widget.initial.cover ?? _cream;
+  late CanvasBackgroundPattern _pattern = widget.initial.pattern;
 
   @override
   void dispose() {
@@ -281,12 +313,14 @@ class _TemplatePageState extends State<_TemplatePage> {
       appBar: AppBar(
         backgroundColor: homeBackground,
         centerTitle: true,
-        toolbarHeight: size.width > 660 ? 74 : 56,
-        leadingWidth: 102,
+        toolbarHeight: size.width > 660 ? 72 : 54,
+        leadingWidth: 88,
         leading: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+          padding: const EdgeInsetsDirectional.fromSTEB(16, 16, 0, 16),
           child: OutlinedButton(
-            style: OutlinedButton.styleFrom(foregroundColor: _blue, side: const BorderSide(color: _blue, width: 2)),
+            style: OutlinedButton.styleFrom(foregroundColor: _blue,
+              side: const BorderSide(color: _blue, width: 1.5),
+              minimumSize: const Size(64, 27), padding: const EdgeInsets.symmetric(horizontal: 10)),
             onPressed: () => Navigator.pop(context),
             child: Text(t.common.cancel, maxLines: 1),
           ),
@@ -296,7 +330,8 @@ class _TemplatePageState extends State<_TemplatePage> {
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: _blue, foregroundColor: Colors.white),
+              style: FilledButton.styleFrom(backgroundColor: _blue, foregroundColor: Colors.white,
+                minimumSize: const Size(64, 27), padding: const EdgeInsets.symmetric(horizontal: 10)),
               onPressed: _submit,
               child: Text(t.home.newFolder.create),
             ),
@@ -304,9 +339,8 @@ class _TemplatePageState extends State<_TemplatePage> {
         ],
       ),
       body: SafeArea(child: LayoutBuilder(builder: (context, constraints) {
-        final height = (constraints.maxHeight * (_landscape ? .22 : .28))
-            .clamp(52.0, _landscape ? 185.0 : 251.0)
-            .toDouble();
+        final height = (constraints.maxHeight * (_landscape ? .20 : .30))
+            .clamp(44.0, _landscape ? 165.0 : 225.0);
         return Column(children: [
           Row(mainAxisAlignment: MainAxisAlignment.center, children: [
             for (final face in _TemplateFace.values)
@@ -360,11 +394,14 @@ class _TemplatePageState extends State<_TemplatePage> {
           )),
           const Divider(height: 1),
           SizedBox(
-            height: 55,
-            child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            height: 46,
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               for (final favorite in const [false, true])
                 Flexible(child: TextButton.icon(
-                  style: TextButton.styleFrom(foregroundColor: _favoritesOnly == favorite ? Colors.white : homeMuted),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(126, 44),
+                    foregroundColor: _favoritesOnly == favorite ? Colors.white : homeMuted,
+                  ),
                   onPressed: () {
                     setState(() => _favoritesOnly = favorite);
                     _jumpToTemplates();
@@ -429,7 +466,8 @@ class _TemplatePageState extends State<_TemplatePage> {
         hintText: widget.defaultTitle,
         counterText: '',
         border: const OutlineInputBorder(),
-        isDense: true,
+        fillColor: homeBackground,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       ),
       textInputAction: TextInputAction.done,
       onFieldSubmitted: (_) => _submit(),
@@ -465,7 +503,7 @@ class _TemplatePageState extends State<_TemplatePage> {
       ),
     ]);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 8),
       child: Form(
         key: _form,
         child: width < 500
@@ -481,19 +519,22 @@ class _TemplatePageState extends State<_TemplatePage> {
     final color = forCover ? _cover : _paper;
     return Container(
       decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: homeDivider))),
-      padding: const EdgeInsets.fromLTRB(16, 11, 16, 18),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Padding(padding: const EdgeInsets.only(right: 8), child: Text(name)),
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 7, end: 12),
+              child: Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
+            ),
             for (final (english, chinese, swatch) in _paperColors)
               IconButton(
                 tooltip: homeLabel(context, english, chinese),
                 isSelected: swatch == color && (!forCover || _solidCover),
                 visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.square_rounded, color: swatch, size: 22),
-                selectedIcon: Icon(Icons.check_box, color: swatch, size: 22),
+                icon: _TemplateSwatch(swatch, selected: swatch == color && (!forCover || _solidCover)),
+                selectedIcon: _TemplateSwatch(swatch, selected: true),
                 onPressed: () => setState(() {
                   if (forCover) {
                     _cover = swatch;
@@ -527,11 +568,16 @@ class _TemplatePageState extends State<_TemplatePage> {
                 height: width * (_landscape ? 210 / 297 : 297 / 210),
                 child: Stack(fit: StackFit.expand, children: [
                   preview,
-                  if (selected) const Center(child: CircleAvatar(radius: 11, backgroundColor: _blue, child: Icon(Icons.check, color: Colors.white, size: 14))),
+                  if (selected) const Align(
+                    alignment: Alignment(0, .56),
+                    child: CircleAvatar(radius: 9, backgroundColor: _blue,
+                      child: Icon(Icons.check, color: Colors.white, size: 12)),
+                  ),
                 ]),
               ),
               const SizedBox(height: 7),
-              Text(label, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis),
+              Text(label, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13)),
             ]),
           ),
         ),
@@ -546,6 +592,22 @@ class _TemplatePageState extends State<_TemplatePage> {
       ]),
     );
   }
+}
+
+class _TemplateSwatch extends StatelessWidget {
+  const _TemplateSwatch(this.color, {required this.selected});
+  final Color color;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: 20,
+    child: DecoratedBox(decoration: BoxDecoration(
+      color: color,
+      borderRadius: BorderRadius.circular(3),
+      border: Border.all(color: selected ? _blue : Colors.white24, width: selected ? 1.5 : 1),
+    )),
+  );
 }
 
 class HomePaperPreview extends StatelessWidget {

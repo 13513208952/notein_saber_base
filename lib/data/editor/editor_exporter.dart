@@ -26,26 +26,28 @@ abstract class EditorExporter {
 
   static Future<pw.Document> generatePdf(
     EditorCoreInfo coreInfo,
-    BuildContext context,
-  ) async {
-    if (coreInfo.pages.isNotEmpty && coreInfo.pages.last.isEmpty) {
-      // don't export the empty last page
-      coreInfo = coreInfo.copyWith(
-        pages: coreInfo.pages.toList()..removeLast(),
-      );
-    }
+    BuildContext context, {
+    List<int>? pageIndexes,
+    bool flatten = false,
+    void Function(int completed, int total)? onProgress,
+  }) async {
+    final pageCount = coreInfo.pages.length;
+    final trailingBlank = pageCount > 1 && coreInfo.pages.last.isEmpty;
+    final indexes = pageIndexes ?? List.generate(pageCount - (trailingBlank ? 1 : 0), (index) => index);
 
     final pdf = pw.Document();
 
     // screenshot each page
     final pool = Pool((Platform.numberOfProcessors ~/ 2).clamp(1, 4));
+    var completed = 0;
     final pageScreenshots = await Future.wait(
       List.generate(
-        coreInfo.pages.length,
+        indexes.length,
         (pageIndex) => pool.withResource(() async {
           final uiImage = await screenshotPage(
             coreInfo: coreInfo,
-            pageIndex: pageIndex,
+            pageIndex: indexes[pageIndex],
+            rasterizeAllStrokes: flatten,
           );
           final byteData = await uiImage.toByteData(
             format: ui.ImageByteFormat.rawRgba,
@@ -61,13 +63,14 @@ abstract class EditorExporter {
             order: im.ChannelOrder.rgba,
           );
           uiImage.dispose();
+          onProgress?.call(++completed, indexes.length);
           return imImage;
         }),
       ),
     );
 
     for (int pageIndex = 0; pageIndex < pageScreenshots.length; ++pageIndex) {
-      final page = coreInfo.pages[pageIndex];
+      final page = coreInfo.pages[indexes[pageIndex]];
       final pageSize = page.size;
       pdf.addPage(
         pw.Page(
@@ -78,6 +81,7 @@ abstract class EditorExporter {
               height: pageSize.height,
               child: pw.CustomPaint(
                 foregroundPainter: (PdfGraphics pdfGraphics, PdfPoint size) {
+                  if (flatten) return;
                   var strokeOpacity = 1.0;
 
                   final strokes = page.strokes.where(

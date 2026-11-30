@@ -20,6 +20,7 @@ class Canvas extends StatelessWidget {
     required this.coreInfo,
     required this.currentStroke,
     required this.currentSelection,
+    this.hiddenSelection,
     required this.setAsBackground,
     required this.currentTool,
     this.showPageIndicator = true,
@@ -35,6 +36,7 @@ class Canvas extends StatelessWidget {
   final EditorCoreInfo coreInfo;
   final Stroke? currentStroke;
   final SelectResult? currentSelection;
+  final SelectResult? hiddenSelection;
   final bool showPageIndicator;
 
   final void Function(EditorImage image)? setAsBackground;
@@ -118,6 +120,7 @@ class Canvas extends StatelessWidget {
                       currentStroke: currentStroke,
                       showPageIndicator: showPageIndicator,
                       currentSelection: currentSelection,
+                      hiddenSelection: hiddenSelection,
                       setAsBackground: setAsBackground,
                       currentToolIsSelect: currentTool.toolId == ToolId.select,
                       currentScale: currentScale,
